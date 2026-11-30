@@ -1,6 +1,20 @@
 {
-    "balance": 95.2118211738389,
-    "positions": {},
+    "balance": 95.1534778992413,
+    "positions": {
+        "AVAX/USDT:USDT": {
+            "side": "SHORT",
+            "entry": 6.371,
+            "quantity": 18.315264353352752,
+            "stop_loss": 6.468598912021947,
+            "take_profit": 6.149043975956108,
+            "risk_dist": 0.09759891202194648,
+            "margin_cost": 4.667461967808416,
+            "entry_fee": 0.058343274597605195,
+            "zone_id": "SHORT:1H_EMA20:2026-11-30T09:00:00+00:00",
+            "is_breakeven": false,
+            "opened_at": "2026-11-30 10:17:20.894651+00:00"
+        }
+    },
     "trade_history": [
         {
             "symbol": "LINK/USDT:USDT",
