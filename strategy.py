@@ -5,19 +5,21 @@ import os
 import numpy as np
 import pandas as pd
 
-logger = logging.getLogger("smc_strategy")
+logger = logging.getLogger("ict_strategy")
 
-STRATEGY_VERSION = "5.1"
-MIN_CANDLES = 200
+STRATEGY_VERSION = "6.0"
+MIN_CANDLES = 120
 
 ATR_PERIOD = 14
-ADX_PERIOD = 14
-MIN_ADX_SHORT = 22.0
-MIN_ADX_LONG = 25.0
-MIN_STOP_ATR = 0.6
-MAX_STOP_ATR = 2.2
-STOP_BUFFER_ATR = 0.3
-RR_RATIO = 2.0
+SWING_LOOKBACK = 4
+MIN_IMPULSE_ATR = 1.5
+VOL_MULTIPLIER = 1.25
+FIBO_MIN = 0.60
+FIBO_MAX = 0.80
+MIN_STOP_ATR = 0.5
+MAX_STOP_ATR = 2.5
+STOP_BUFFER_ATR = 0.25
+RR_RATIO = 2.2
 
 FEE_PCT_PER_SIDE = 0.0005
 SLIPPAGE_PCT_PER_SIDE = 0.0002
@@ -70,27 +72,6 @@ def validate_data(df: pd.DataFrame, tf_minutes: int) -> pd.DataFrame:
         & (out["volume"] >= 0) & (out["high"] >= out["low"])
     ].reset_index(drop=True)
 
-    if len(out) < 2:
-        return out[["timestamp"] + required]
-
-    tail = out["timestamp"].iloc[-MIN_CANDLES:]
-    if len(tail) > 1:
-        gaps = tail.diff().dropna().dt.total_seconds() / 60.0
-        if (gaps > tf_minutes * 3.5).any():
-            raise ValueError(f"Major gap in {tf_minutes}m candles")
-
-    freq = f"{tf_minutes}min"
-    on_grid = out["timestamp"].dt.floor(freq).eq(out["timestamp"]).all()
-    if on_grid and len(out) > 1:
-        full = pd.date_range(out["timestamp"].iloc[0], out["timestamp"].iloc[-1], freq=freq)
-        if len(full) != len(out):
-            out = out.set_index("timestamp").reindex(full)
-            out["close"] = out["close"].ffill()
-            for c in ("open", "high", "low"):
-                out[c] = out[c].fillna(out["close"])
-            out["volume"] = out["volume"].fillna(0.0)
-            out = out.rename_axis("timestamp").reset_index()
-
     return out[["timestamp"] + required]
 
 
@@ -103,33 +84,45 @@ def drop_unclosed(df: pd.DataFrame, tf_minutes: int, now=None) -> pd.DataFrame:
     return df
 
 
-def _true_range(df: pd.DataFrame) -> pd.Series:
+def calculate_atr(df: pd.DataFrame, period: int = ATR_PERIOD) -> pd.Series:
     prev_close = df["close"].shift(1)
-    return pd.concat([
+    tr = pd.concat([
         df["high"] - df["low"],
         (df["high"] - prev_close).abs(),
         (df["low"] - prev_close).abs(),
     ], axis=1).max(axis=1)
+    return tr.ewm(alpha=1 / period, adjust=False).mean()
 
 
-def calculate_atr(df: pd.DataFrame, period: int = ATR_PERIOD) -> pd.Series:
-    return _true_range(df).ewm(alpha=1 / period, adjust=False).mean()
+def find_swings(df: pd.DataFrame, lb: int = SWING_LOOKBACK):
+    swing_highs = []
+    swing_lows = []
+    highs = df["high"].values
+    lows = df["low"].values
+
+    for i in range(lb, len(df) - lb):
+        if highs[i] == np.max(highs[i - lb : i + lb + 1]):
+            swing_highs.append((i, float(highs[i])))
+        if lows[i] == np.min(lows[i - lb : i + lb + 1]):
+            swing_lows.append((i, float(lows[i])))
+    return swing_highs, swing_lows
 
 
-def calculate_directional_adx(df: pd.DataFrame, period: int = ADX_PERIOD):
-    up_move = df["high"].diff()
-    down_move = -df["low"].diff()
-    plus_dm = np.where((up_move > down_move) & (up_move > 0), up_move, 0.0)
-    minus_dm = np.where((down_move > up_move) & (down_move > 0), down_move, 0.0)
-
-    atr = _true_range(df).ewm(alpha=1 / period, adjust=False).mean()
-    plus_di = 100 * pd.Series(plus_dm, index=df.index).ewm(alpha=1 / period, adjust=False).mean() / atr
-    minus_di = 100 * pd.Series(minus_dm, index=df.index).ewm(alpha=1 / period, adjust=False).mean() / atr
-
-    denom = (plus_di + minus_di).replace(0, np.nan)
-    dx = (100 * (plus_di - minus_di).abs() / denom).fillna(0)
-    adx = dx.ewm(alpha=1 / period, adjust=False).mean()
-    return adx, plus_di, minus_di
+def has_fvg_in_zone(df: pd.DataFrame, start_idx: int, end_idx: int, side: str, z_low: float, z_high: float) -> bool:
+    for i in range(max(2, start_idx), min(len(df), end_idx + 1)):
+        if side == "LONG":
+            # Bullish FVG: candle[i].low > candle[i-2].high
+            gap_low = float(df["high"].iloc[i - 2])
+            gap_high = float(df["low"].iloc[i])
+            if gap_high > gap_low and max(gap_low, z_low) <= min(gap_high, z_high):
+                return True
+        else:
+            # Bearish FVG: candle[i].high < candle[i-2].low
+            gap_high = float(df["low"].iloc[i - 2])
+            gap_low = float(df["high"].iloc[i])
+            if gap_high > gap_low and max(gap_low, z_low) <= min(gap_high, z_high):
+                return True
+    return False
 
 
 def hold(code: str, reason: str, **extra) -> dict:
@@ -141,146 +134,188 @@ def hold(code: str, reason: str, **extra) -> dict:
     return res
 
 
-def analyze_market(df_15m, df_1h, df_4h, symbol: str = None, now=None, only_closed: bool = True) -> dict:
+def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only_closed: bool = True) -> dict:
     try:
+        d15 = validate_data(df_15m, 15)
         d1 = validate_data(df_1h, 60)
-        d4 = validate_data(df_4h, 240)
 
         if only_closed:
+            d15 = drop_unclosed(d15, 15, now)
             d1 = drop_unclosed(d1, 60, now)
-            d4 = drop_unclosed(d4, 240, now)
 
-        if min(len(d1), len(d4)) < MIN_CANDLES:
+        if len(d15) < MIN_CANDLES or len(d1) < 60:
             return hold("HOLD_INSUFFICIENT_DATA", "تعداد کندل کافی نیست", symbol=symbol)
 
-        t1_end = d1["timestamp"].iloc[-1] + pd.Timedelta(minutes=60)
-        t4_end = d4["timestamp"].iloc[-1] + pd.Timedelta(minutes=240)
-        lag_min = (t1_end - t4_end).total_seconds() / 60.0
-        if lag_min < -1 or lag_min > 240:
-            return hold("HOLD_DESYNC_DATA", "عدم هماهنگی زمانی تایم‌فریم ۱H و ۴H", symbol=symbol)
-
-        # 4H Trend Filter
-        ema20_4h_s = d4["close"].ewm(span=20, adjust=False).mean()
-        ema50_4h_s = d4["close"].ewm(span=50, adjust=False).mean()
-        ema20_4h = float(ema20_4h_s.iloc[-1])
-        ema20_4h_prev = float(ema20_4h_s.iloc[-4])
-        ema50_4h = float(ema50_4h_s.iloc[-1])
-        ema50_4h_prev = float(ema50_4h_s.iloc[-4])
-        close_4h = float(d4["close"].iloc[-1])
-
-        # High-conviction 4H bullish trend (both EMA20 and EMA50 rising)
-        bull_4h = (
-            (close_4h > ema20_4h > ema50_4h)
-            and (ema20_4h > ema20_4h_prev)
-            and (ema50_4h > ema50_4h_prev)
-        )
-        bear_4h = (close_4h < ema20_4h < ema50_4h)
-
-        # 1H Indicators
+        # 1. Higher Timeframe (1H) Bias
         ema20_1h = float(d1["close"].ewm(span=20, adjust=False).mean().iloc[-1])
         ema50_1h = float(d1["close"].ewm(span=50, adjust=False).mean().iloc[-1])
-        atr_1h = float(calculate_atr(d1).iloc[-1])
-        adx_s, pdi_s, mdi_s = calculate_directional_adx(d1)
-        adx_1h = float(adx_s.iloc[-1])
-        plus_di = float(pdi_s.iloc[-1])
-        minus_di = float(mdi_s.iloc[-1])
+        close_1h = float(d1["close"].iloc[-1])
 
-        if not np.isfinite(atr_1h) or atr_1h <= 0:
+        bias_long = (close_1h > ema50_1h) and (ema20_1h >= ema50_1h * 0.998)
+        bias_short = (close_1h < ema50_1h) and (ema20_1h <= ema50_1h * 1.002)
+
+        if not bias_long and not bias_short:
+            return hold("HOLD_NEUTRAL_1H", "روند ۱H خنثی است", symbol=symbol)
+
+        # 2. 15m ATR & Volume
+        atr_series = calculate_atr(d15)
+        atr_15 = float(atr_series.iloc[-1])
+        vol_sma = d15["volume"].rolling(20).mean()
+
+        if not np.isfinite(atr_15) or atr_15 <= 0:
             return hold("HOLD_INVALID_ATR", "مقدار ATR نامعتبر است", symbol=symbol)
 
-        if not np.isfinite(adx_1h) or adx_1h < MIN_ADX_SHORT:
-            return hold("HOLD_LOW_ADX", f"قدرت روند ۱H پایین است (ADX={adx_1h:.1f})", symbol=symbol)
+        recent = d15.iloc[-45:].reset_index(drop=True)
+        recent_vol_sma = vol_sma.iloc[-45:].reset_index(drop=True)
+        swing_highs, swing_lows = find_swings(recent, SWING_LOOKBACK)
 
-        bar = d1.iloc[-1]
+        bar = recent.iloc[-1]
         op = float(bar["open"])
         high = float(bar["high"])
         low = float(bar["low"])
         price = float(bar["close"])
-        candle_time = d1["timestamp"].iloc[-1]
+        candle_time = d15["timestamp"].iloc[-1]
 
         common = {
             "symbol": symbol,
             "entry": price,
             "entry_price": price,
-            "atr": atr_1h,
-            "adx_1h": round(adx_1h, 2),
-            "plus_di": round(plus_di, 2),
-            "minus_di": round(minus_di, 2),
-            "structure_1h": "1H_EMA20_PULLBACK",
-            "trend_4h": "BULLISH" if bull_4h else ("BEARISH" if bear_4h else "NEUTRAL"),
+            "atr": atr_15,
+            "adx_1h": round(float(bar["volume"] / max(float(recent_vol_sma.iloc[-1]), 1e-9)), 2),
+            "structure_1h": "ICT_OTE_FIBO_VOL",
+            "trend_4h": "BULLISH" if bias_long else "BEARISH",
             "candle_time": candle_time.isoformat(),
             "strategy_version": STRATEGY_VERSION,
             "risk_reward": RR_RATIO,
         }
 
-        signal_side = None
-        stop_loss = 0.0
+        # 3. Bullish ICT MSS + Volume + Fibo OTE (0.618 - 0.786)
+        if bias_long and len(swing_highs) >= 1 and len(swing_lows) >= 1:
+            for sh_idx, sh_val in reversed(swing_highs):
+                if sh_idx >= len(recent) - 3:
+                    continue
+                prior_lows = [l for l in swing_lows if l[0] < sh_idx]
+                if not prior_lows:
+                    continue
+                sl_idx, sl_val = prior_lows[-1]
 
-        # LONG Setup: Strong 4H Uptrend + ADX >= 25 + Dominant +DI
-        if (
-            bull_4h
-            and (ema20_1h > ema50_1h)
-            and (adx_1h >= MIN_ADX_LONG)
-            and ((plus_di - minus_di) >= 10.0)
-        ):
-            if low <= ema20_1h * 1.001 and price > ema20_1h and price > op:
-                sl_cand = min(low, ema50_1h) - STOP_BUFFER_ATR * atr_1h
-                risk_cand = price - sl_cand
-                if MIN_STOP_ATR * atr_1h <= risk_cand <= MAX_STOP_ATR * atr_1h:
-                    signal_side = "LONG"
-                    stop_loss = sl_cand
+                # Check Volume-confirmed MSS breakout after sh_idx
+                mss_idx = None
+                for k in range(sh_idx + 1, len(recent) - 1):
+                    v_avg = float(recent_vol_sma.iloc[k])
+                    if recent["close"].iloc[k] > sh_val and np.isfinite(v_avg) and recent["volume"].iloc[k] >= v_avg * VOL_MULTIPLIER:
+                        mss_idx = k
+                        break
 
-        # SHORT Setup: 4H Bearish + 1H EMA20 < EMA50 + Clean Pullback Rejection
-        elif bear_4h and (ema20_1h < ema50_1h) and (minus_di > plus_di):
-            if high >= ema20_1h * 0.999 and price < ema20_1h and price < op:
-                sl_cand = max(high, ema50_1h) + STOP_BUFFER_ATR * atr_1h
-                risk_cand = sl_cand - price
-                if MIN_STOP_ATR * atr_1h <= risk_cand <= MAX_STOP_ATR * atr_1h:
-                    signal_side = "SHORT"
-                    stop_loss = sl_cand
+                if mss_idx is None:
+                    continue
 
-        if not signal_side:
-            return hold("HOLD_NO_PULLBACK", "شرایط پولبک تمیز به EMA20 در ۱H برقرار نیست", **common)
+                leg_high = float(recent["high"].iloc[mss_idx:].max())
+                impulse_range = leg_high - sl_val
+                if impulse_range < MIN_IMPULSE_ATR * atr_15:
+                    continue
 
-        risk_dist = abs(price - stop_loss)
-        cost = price * ROUND_TRIP_COST_PCT
-        reward = RR_RATIO * (risk_dist + cost) + cost
-        target = price + reward if signal_side == "LONG" else price - reward
+                # Fibo retracement from leg_high down to sl_val
+                fibo_60 = leg_high - FIBO_MIN * impulse_range
+                fibo_80 = leg_high - FIBO_MAX * impulse_range
 
-        conf = 65
-        if adx_1h >= 28:
-            conf += 10
-        if abs(plus_di - minus_di) >= 10:
-            conf += 10
+                # Price must retrace into OTE zone [fibo_80, fibo_60] and close bullish
+                if low <= fibo_60 and price >= fibo_80 and price > op:
+                    sl_cand = sl_val - STOP_BUFFER_ATR * atr_15
+                    risk_cand = price - sl_cand
+                    if MIN_STOP_ATR * atr_15 <= risk_cand <= MAX_STOP_ATR * atr_15:
+                        fvg_ok = has_fvg_in_zone(recent, sl_idx, mss_idx + 1, "LONG", fibo_80, fibo_60)
+                        cost = price * ROUND_TRIP_COST_PCT
+                        reward = RR_RATIO * (risk_cand + cost) + cost
+                        target = price + reward
+                        conf = 85 if fvg_ok else 72
+                        setup_tag = "ICT_FIBO_OTE+FVG" if fvg_ok else "ICT_FIBO_OTE+VOL"
+                        return {
+                            **common,
+                            "signal": "LONG",
+                            "side": "LONG",
+                            "code": "SIGNAL_LONG",
+                            "structure_1h": setup_tag,
+                            "stop": sl_cand,
+                            "stop_loss": sl_cand,
+                            "target": target,
+                            "take_profit": target,
+                            "risk_dist": risk_cand,
+                            "cost_pct": ROUND_TRIP_COST_PCT,
+                            "zone_id": f"LONG:OTE:{round(sl_val, 4)}:{round(leg_high, 4)}",
+                            "confidence": conf,
+                            "reason": f"شکست ساختار صعودی با حجم بالا + اصلاح به ناحیه طلایی فیبو OTE ({setup_tag})",
+                        }
 
-        word = "صعودی" if signal_side == "LONG" else "نزولی"
-        return {
-            **common,
-            "signal": signal_side,
-            "side": signal_side,
-            "code": f"SIGNAL_{signal_side}",
-            "stop": stop_loss,
-            "stop_loss": stop_loss,
-            "target": target,
-            "take_profit": target,
-            "risk_dist": risk_dist,
-            "cost_pct": ROUND_TRIP_COST_PCT,
-            "zone_id": f"{signal_side}:1H_EMA20:{candle_time.isoformat()}",
-            "confidence": min(conf, 95),
-            "reason": f"روند {word} ۴H + پولبک تمیز به EMA20 یک‌ساعته (ADX={adx_1h:.1f})",
-        }
+        # 4. Bearish ICT MSS + Volume + Fibo OTE (0.618 - 0.786)
+        if bias_short and len(swing_highs) >= 1 and len(swing_lows) >= 1:
+            for sl_idx, sl_val in reversed(swing_lows):
+                if sl_idx >= len(recent) - 3:
+                    continue
+                prior_highs = [h for h in swing_highs if h[0] < sl_idx]
+                if not prior_highs:
+                    continue
+                sh_idx, sh_val = prior_highs[-1]
+
+                mss_idx = None
+                for k in range(sl_idx + 1, len(recent) - 1):
+                    v_avg = float(recent_vol_sma.iloc[k])
+                    if recent["close"].iloc[k] < sl_val and np.isfinite(v_avg) and recent["volume"].iloc[k] >= v_avg * VOL_MULTIPLIER:
+                        mss_idx = k
+                        break
+
+                if mss_idx is None:
+                    continue
+
+                leg_low = float(recent["low"].iloc[mss_idx:].min())
+                impulse_range = sh_val - leg_low
+                if impulse_range < MIN_IMPULSE_ATR * atr_15:
+                    continue
+
+                # Fibo retracement from leg_low up to sh_val
+                fibo_60 = leg_low + FIBO_MIN * impulse_range
+                fibo_80 = leg_low + FIBO_MAX * impulse_range
+
+                if high >= fibo_60 and price <= fibo_80 and price < op:
+                    sl_cand = sh_val + STOP_BUFFER_ATR * atr_15
+                    risk_cand = sl_cand - price
+                    if MIN_STOP_ATR * atr_15 <= risk_cand <= MAX_STOP_ATR * atr_15:
+                        fvg_ok = has_fvg_in_zone(recent, sh_idx, mss_idx + 1, "SHORT", fibo_60, fibo_80)
+                        cost = price * ROUND_TRIP_COST_PCT
+                        reward = RR_RATIO * (risk_cand + cost) + cost
+                        target = price - reward
+                        conf = 85 if fvg_ok else 72
+                        setup_tag = "ICT_FIBO_OTE+FVG" if fvg_ok else "ICT_FIBO_OTE+VOL"
+                        return {
+                            **common,
+                            "signal": "SHORT",
+                            "side": "SHORT",
+                            "code": "SIGNAL_SHORT",
+                            "structure_1h": setup_tag,
+                            "stop": sl_cand,
+                            "stop_loss": sl_cand,
+                            "target": target,
+                            "take_profit": target,
+                            "risk_dist": risk_cand,
+                            "cost_pct": ROUND_TRIP_COST_PCT,
+                            "zone_id": f"SHORT:OTE:{round(sh_val, 4)}:{round(leg_low, 4)}",
+                            "confidence": conf,
+                            "reason": f"شکست ساختار نزولی با حجم بالا + اصلاح به ناحیه طلایی فیبو OTE ({setup_tag})",
+                        }
+
+        return hold("HOLD_WAITING_OTE", "در انتظار شکست ساختار با حجم یا رسیدن قیمت به ناحیه فیبو OTE", **common)
 
     except Exception as exc:
         logger.exception("analyze_market failed for %s", symbol)
         return hold("HOLD_RUNTIME_ERROR", f"خطای داخلی تحلیل: {exc}", symbol=symbol)
 
 
-def generate_signal(df_15m, df_1h, df_4h, symbol=None, now=None, only_closed=True):
+def generate_signal(df_15m, df_1h, df_4h=None, symbol=None, now=None, only_closed=True):
     return analyze_market(df_15m, df_1h, df_4h, symbol, now=now, only_closed=only_closed)
 
 
 class SignalGuard:
-    def __init__(self, cooldown_minutes: int = 120, path: str = None):
+    def __init__(self, cooldown_minutes: int = 90, path: str = None):
         self.cooldown = pd.Timedelta(minutes=cooldown_minutes)
         self.path = path
         self.state = {}
