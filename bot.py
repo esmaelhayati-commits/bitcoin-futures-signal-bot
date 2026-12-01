@@ -18,13 +18,13 @@ API_KEY = os.getenv("XT_API_KEY")
 API_SECRET = os.getenv("XT_API_SECRET")
 
 LIVE_TRADING = False            # Switch to True when ready to trade live funds
-LEVERAGE = 25                   # High capital efficiency with safe liquidation distance
-RISK_PER_TRADE = 0.02           # 2.0% risk per trade (optimal balance of growth & drawdown)
-BREAKEVEN_TRIGGER_R = 1.2       # Move SL to breakeven (+fee buffer) once price reaches +1.2R
-MAX_OPEN_POSITIONS = 2
+LEVERAGE = 25                   # Capital efficiency with safe liquidation buffer
+RISK_PER_TRADE = 0.02           # 2.0% risk per trade
+BREAKEVEN_TRIGGER_R = 1.2       # Move SL to breakeven (+fee buffer) at +1.2R
+MAX_OPEN_POSITIONS = 3
 MAX_SAME_SIDE_POSITIONS = 2
-MIN_SL_PCT = 0.004              # Minimum 0.4% SL distance
-COOLDOWN_MINUTES = 120          # Prevent re-entering same symbol/side within 2 hours
+MIN_SL_PCT = 0.003              # Minimum 0.3% SL distance for 15m OTE setups
+COOLDOWN_MINUTES = 90           # Prevent re-entering same symbol/side within 90 min
 FEE_RATE = 0.0005               # 0.05% taker fee per side
 INITIAL_BALANCE = 100.0
 
@@ -81,8 +81,10 @@ def load_state():
 
 def save_state(state):
     try:
-        with open(STATE_FILE, "w", encoding="utf-8") as f:
+        tmp = f"{STATE_FILE}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=4, ensure_ascii=False)
+        os.replace(tmp, STATE_FILE)
     except Exception as e:
         logging.error("Failed to save state: %s", e)
 
@@ -103,7 +105,7 @@ def send_telegram(text: str):
 def fetch_candles(symbol: str, timeframe: str, retries: int = 3):
     for attempt in range(retries):
         try:
-            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=250)
+            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=timeframe, limit=200)
             df = pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
             df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
             return df.reset_index(drop=True)
@@ -178,7 +180,6 @@ def manage_positions(state):
                 hit_tp = current_price <= take_profit
                 hit_be_trigger = (not is_be) and (current_price <= entry - risk_dist * BREAKEVEN_TRIGGER_R)
 
-            # 1. Stop Loss or Breakeven Exit
             if hit_sl:
                 if LIVE_TRADING:
                     try:
@@ -211,7 +212,6 @@ def manage_positions(state):
                 })
                 continue
 
-            # 2. Full Take Profit Hit (100% Volume)
             if hit_tp:
                 if LIVE_TRADING:
                     try:
@@ -226,7 +226,7 @@ def manage_positions(state):
                 state["balance"] += net_pnl
 
                 lines = [
-                    "🎉 <b>Target Hit (Full 100% Profit)</b>",
+                    "🎉 <b>Target Hit (ICT Fibo OTE Profit)</b>",
                     "------------------------------------",
                     f"Symbol: <code>{symbol}</code>",
                     f"Side: <b>{side}</b>",
@@ -243,7 +243,6 @@ def manage_positions(state):
                 })
                 continue
 
-            # 3. Breakeven Lock at +1.2R (Keep 100% volume running for full TP)
             if hit_be_trigger:
                 fee_buffer = entry * (FEE_RATE * 2.5)
                 breakeven_sl = entry + fee_buffer if side == "LONG" else entry - fee_buffer
@@ -262,7 +261,7 @@ def manage_positions(state):
                     "------------------------------------",
                     f"Symbol: <code>{symbol}</code> | Side: <b>{side}</b>",
                     f"Stop Loss moved to Breakeven: <code>{breakeven_sl:.4f}</code>",
-                    f"100% Position running toward Target: <code>{take_profit:.4f}</code>"
+                    f"Running toward Target: <code>{take_profit:.4f}</code>"
                 ]
                 send_telegram("\n".join(lines))
 
@@ -282,8 +281,8 @@ def open_position(symbol, signal_data, state):
     stop = float(signal_data["stop_loss"])
     target = float(signal_data["take_profit"])
     confidence = signal_data.get("confidence", 0)
-    structure_1h = signal_data.get("structure_1h", "")
-    adx_1h = signal_data.get("adx_1h", 0)
+    setup_tag = signal_data.get("structure_1h", "ICT_OTE")
+    vol_ratio = signal_data.get("adx_1h", 1.0)
 
     same_side_count = sum(1 for p in state.get("positions", {}).values() if p.get("side") == side)
     if same_side_count >= MAX_SAME_SIDE_POSITIONS:
@@ -354,14 +353,14 @@ def open_position(symbol, signal_data, state):
 
     mode_tag = "LIVE" if LIVE_TRADING else "PAPER"
     lines = [
-        f"⚡ <b>New Position Opened ({side} | {mode_tag})</b>",
+        f"⚡ <b>New ICT Position Opened ({side} | {mode_tag})</b>",
         "------------------------------------",
         f"Symbol: <code>{symbol}</code>",
-        f"Setup: <b>{structure_1h}</b> | ADX: <b>{adx_1h}</b> | Score: <b>{confidence}%</b>",
+        f"Setup: <b>{setup_tag}</b> | Vol Ratio: <b>{vol_ratio}x</b> | Score: <b>{confidence}%</b>",
         f"Leverage: <b>{LEVERAGE}x</b> | Risk: <b>{RISK_PER_TRADE*100:.1f}%</b>",
         f"Entry: <code>{entry:.4f}</code>",
         f"Stop Loss: <code>{stop:.4f}</code> (Max Risk: ${risk_amount:.2f})",
-        f"Target (Full 2.0R): <code>{target:.4f}</code>",
+        f"Target (2.2R): <code>{target:.4f}</code>",
         f"Quantity: <code>{quantity:.4f}</code>",
         "------------------------------------",
         f"💵 <b>Margin Used:</b> <code>{margin_cost:.2f} USDT</code>",
@@ -446,10 +445,10 @@ def main():
             continue
 
         try:
+            df15 = fetch_candles(symbol, "15m")
             df1 = fetch_candles(symbol, "1h")
-            df4 = fetch_candles(symbol, "4h")
 
-            sig = analyze_market(None, df1, df4, symbol=symbol, only_closed=True)
+            sig = analyze_market(df15, df1, None, symbol=symbol, only_closed=True)
             logging.info("%s -> %s (%s)", symbol, sig.get("code"), sig.get("reason"))
 
             if sig.get("signal") in ["LONG", "SHORT"]:
