@@ -7,19 +7,19 @@ import pandas as pd
 
 logger = logging.getLogger("ict_strategy")
 
-STRATEGY_VERSION = "6.2"
+STRATEGY_VERSION = "6.3"
 MIN_CANDLES = 120
 
 ATR_PERIOD = 14
 SWING_LOOKBACK = 4
-MIN_IMPULSE_ATR = 1.8
-VOL_MULTIPLIER = 1.4
+MIN_IMPULSE_ATR = 1.5
+VOL_MULTIPLIER = 1.35
 FIBO_MIN = 0.618
 FIBO_MAX = 0.786
-MIN_STOP_ATR = 0.8
-MAX_STOP_ATR = 2.5
-STOP_BUFFER_ATR = 0.3
-RR_RATIO = 2.4
+MIN_STOP_ATR = 0.4
+MAX_STOP_ATR = 1.7
+STOP_BUFFER_ATR = 0.2
+RR_RATIO = 2.0
 
 FEE_PCT_PER_SIDE = 0.0005
 SLIPPAGE_PCT_PER_SIDE = 0.0002
@@ -144,16 +144,19 @@ def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only
         if len(d15) < MIN_CANDLES or len(d1) < 60:
             return hold("HOLD_INSUFFICIENT_DATA", "تعداد کندل کافی نیست", symbol=symbol)
 
-        # 1. Higher Timeframe (1H) Trend & Separation Filter
-        ema20_1h = float(d1["close"].ewm(span=20, adjust=False).mean().iloc[-1])
-        ema50_1h = float(d1["close"].ewm(span=50, adjust=False).mean().iloc[-1])
+        # 1. Higher Timeframe (1H) Trend & Momentum Slope
+        ema20_1h_s = d1["close"].ewm(span=20, adjust=False).mean()
+        ema50_1h_s = d1["close"].ewm(span=50, adjust=False).mean()
+        ema20_1h = float(ema20_1h_s.iloc[-1])
+        ema20_1h_prev = float(ema20_1h_s.iloc[-3])
+        ema50_1h = float(ema50_1h_s.iloc[-1])
         close_1h = float(d1["close"].iloc[-1])
 
-        bias_long = (close_1h > ema20_1h > ema50_1h * 1.0015)
-        bias_short = (close_1h < ema20_1h < ema50_1h * 0.9985)
+        bias_long = (close_1h > ema20_1h > ema50_1h) and (ema20_1h > ema20_1h_prev)
+        bias_short = (close_1h < ema20_1h < ema50_1h) and (ema20_1h < ema20_1h_prev)
 
         if not bias_long and not bias_short:
-            return hold("HOLD_NEUTRAL_1H", "روند ۱H رنج یا ضعیف است", symbol=symbol)
+            return hold("HOLD_NEUTRAL_1H", "روند ۱H بدون شیب یا خنثی است", symbol=symbol)
 
         # 2. 15m ATR & Volume
         atr_series = calculate_atr(d15)
