@@ -316,6 +316,160 @@ def summarize(trades, start_equity, risk_frac, skipped_gap, n_signals):
 
 
 # ----------------------------------------------------------------------------
+# تحلیل معاملات (MFE، RRهای مختلف، مدت تا استاپ، مقایسه با ورود تصادفی)
+# ----------------------------------------------------------------------------
+def _prepare_arrays(frames):
+    d15 = frames["15m"].sort_values("timestamp").reset_index(drop=True)
+    d1h = frames["1h"].sort_values("timestamp").reset_index(drop=True)
+    ts_ns = d15["timestamp"].values.astype("datetime64[ns]").astype("int64")
+    close1h_ns = (d1h["timestamp"] + pd.Timedelta(minutes=60)).values.astype("datetime64[ns]").astype("int64")
+    c1 = d1h["close"]
+    e20 = c1.ewm(span=20, adjust=False).mean()
+    e50 = c1.ewm(span=50, adjust=False).mean()
+    bias_long = ((c1 > e20) & (e20 > e50) & (e20 > e20.shift(2))).fillna(False).values
+    bias_short = ((c1 < e20) & (e20 < e50) & (e20 < e20.shift(2))).fillna(False).values
+    kmap = np.searchsorted(close1h_ns, ts_ns, side="right") - 1
+    return {
+        "o": d15["open"].values, "h": d15["high"].values, "l": d15["low"].values, "c": d15["close"].values,
+        "ts_ns": ts_ns, "kmap": kmap, "bias_long": bias_long, "bias_short": bias_short,
+    }
+
+
+def _pf(r):
+    r = np.asarray(r, dtype=float)
+    gw = r[r > 0].sum()
+    gl = -r[r <= 0].sum()
+    return gw / gl if gl > 0 else float("inf")
+
+
+def analyze_trades(trades, data, max_bars, samples=100, seed=42):
+    cost = st.ROUND_TRIP_COST_PCT
+    rng = np.random.default_rng(seed)
+    tr = pd.DataFrame(trades).sort_values("entry_time").reset_index(drop=True)
+    arr = {sym: _prepare_arrays(f) for sym, f in data.items()}
+
+    rows = []
+    for _, t in tr.iterrows():
+        d = arr[t["symbol"]]
+        i_entry = int(np.searchsorted(d["ts_ns"], t["entry_time"].value, side="left"))
+        side, entry, stop = t["side"], float(t["entry"]), float(t["stop"])
+        risk = abs(entry - stop)
+        exit_idx = i_entry + int(t["bars"]) - 1
+        # برای استاپ‌خورده‌ها کندل خروج حذف می‌شود (ترتیب high/low داخل کندل معلوم نیست)
+        last = exit_idx - 1 if t["reason"] in ("SL", "SL_GAP") else exit_idx
+        if last >= i_entry:
+            if side == "LONG":
+                mfe = (d["h"][i_entry:last + 1].max() - entry) / risk
+            else:
+                mfe = (entry - d["l"][i_entry:last + 1].min()) / risk
+            mfe = max(float(mfe), 0.0)
+        else:
+            mfe = 0.0
+        rows.append({"i_entry": i_entry, "risk_pct": risk / entry, "mfe": mfe})
+    tr = pd.concat([tr, pd.DataFrame(rows)], axis=1)
+    n = len(tr)
+
+    print()
+    print("=" * 56)
+    print(f"🔍 تحلیل {n} معامله")
+    print("=" * 56)
+
+    # ۱) MFE
+    print("\n--- ۱) بیشترین حرکت به نفع معامله قبل از خروج (MFE، بر حسب R) ---")
+    print("(کران پایین: برای استاپ‌خورده‌ها کندل خروج حساب نشده)")
+    sl = tr[tr["reason"].isin(["SL", "SL_GAP"])]
+    for thr in (0.25, 0.5, 1.0, 1.5, 2.0):
+        a = (tr["mfe"] >= thr).mean() * 100
+        b = (sl["mfe"] >= thr).mean() * 100 if len(sl) else 0
+        print(f"رسیدن به +{thr:.2f}R | همه معاملات: {a:5.1f}% | فقط استاپ‌خورده‌ها: {b:5.1f}%")
+    if len(sl):
+        print(f"میانه MFE استاپ‌خورده‌ها: {sl['mfe'].median():.2f} R")
+
+    # ۲) RRهای دیگر
+    print("\n--- ۲) همان ورودی و استاپ، با تارگت‌های مختلف (بعد از کارمزد) ---")
+    print("RR تارگت | وین‌ریت | PF   | میانگین R | مجموع R")
+    for T in (0.5, 0.75, 1.0, 1.5, 2.0, 3.0):
+        rs = []
+        for _, t in tr.iterrows():
+            d = arr[t["symbol"]]
+            side, entry, stop = t["side"], float(t["entry"]), float(t["stop"])
+            risk = abs(entry - stop)
+            target = entry + T * risk if side == "LONG" else entry - T * risk
+            _, px, _ = simulate_exit(side, int(t["i_entry"]), stop, target, d["o"], d["h"], d["l"], d["c"], max_bars)
+            rs.append(trade_r(side, entry, stop, px, cost))
+        rs = np.array(rs)
+        print(f"{T:>7.2f}R | {np.mean(rs > 0) * 100:6.1f}% | {_pf(rs):4.2f} | {rs.mean():+8.3f} | {rs.sum():+8.2f}")
+    print("(انتخاب بهترین RR روی همین داده بیش‌برازش است؛ فقط برای فهمیدن مشکل)")
+
+    # ۳) مدت تا استاپ
+    print("\n--- ۳) مدت نگهداری تا خوردن استاپ (کندل ۱۵دقیقه‌ای) ---")
+    if len(sl):
+        for k in (1, 2, 3, 5, 10):
+            print(f"استاپ تا {k:>2} کندل بعد از ورود: {(sl['bars'] <= k).mean() * 100:5.1f}%")
+        print(f"میانه: {sl['bars'].median():.0f} کندل")
+
+    # ۴) اندازه استاپ
+    print("\n--- ۴) میانگین R به تفکیک اندازه استاپ (درصد قیمت) ---")
+    try:
+        q = pd.qcut(tr["risk_pct"], 4, duplicates="drop")
+        g = tr.groupby(q, observed=True).agg(n=("R", "size"), win=("R", lambda x: (x > 0).mean() * 100),
+                                             mean_R=("R", "mean"))
+        for idx, row in g.iterrows():
+            print(f"{idx.left * 100:.2f}% - {idx.right * 100:.2f}% | معاملات: {int(row['n']):>3} | "
+                  f"وین‌ریت: {row['win']:5.1f}% | میانگین R: {row['mean_R']:+.3f}")
+    except Exception as exc:
+        print(f"(قابل محاسبه نبود: {exc})")
+
+    # ۵) ورود تصادفی
+    print(f"\n--- ۵) مقایسه با ورود تصادفی (همان جهت، همان بایاس ۱H، همان فاصله استاپ، RR={st.RR_RATIO:.1f}) ---")
+    t_lo = tr["entry_time"].min().value
+    t_hi = tr["exit_time"].max().value
+    pool = []
+    for _, t in tr.iterrows():
+        d = arr[t["symbol"]]
+        side = t["side"]
+        bias = d["bias_long"] if side == "LONG" else d["bias_short"]
+        idx = np.arange(len(d["ts_ns"]) - 1)
+        km = d["kmap"][idx]
+        ok = (d["ts_ns"][idx] >= t_lo) & (d["ts_ns"][idx] <= t_hi) & (km >= 60)
+        ok &= bias[np.clip(km, 0, len(bias) - 1)]
+        cand = idx[ok]
+        if len(cand) == 0:
+            continue
+        picks = rng.choice(cand, size=samples, replace=True)
+        rp = float(t["risk_pct"])
+        reward_pct = st.RR_RATIO * (rp + cost) + cost
+        for i in picks:
+            entry = float(d["o"][i])
+            if side == "LONG":
+                stop, target = entry * (1 - rp), entry * (1 + reward_pct)
+            else:
+                stop, target = entry * (1 + rp), entry * (1 - reward_pct)
+            _, px, _ = simulate_exit(side, int(i), stop, target, d["o"], d["h"], d["l"], d["c"], max_bars)
+            pool.append(trade_r(side, entry, stop, px, cost))
+
+    pool = np.array(pool)
+    if len(pool) == 0:
+        print("نمونه تصادفی ساخته نشد.")
+        return
+    strat_mean = tr["R"].mean()
+    boots = np.array([rng.choice(pool, size=n, replace=True).mean() for _ in range(2000)])
+    pct = (boots < strat_mean).mean() * 100
+    print(f"استراتژی: وین‌ریت {(tr['R'] > 0).mean() * 100:.1f}% | میانگین R: {strat_mean:+.3f} | PF: {_pf(tr['R']):.2f}")
+    print(f"تصادفی:   وین‌ریت {np.mean(pool > 0) * 100:.1f}% | میانگین R: {pool.mean():+.3f} | PF: {_pf(pool):.2f}")
+    print(f"بازه ۹۵٪ میانگین R تصادفی (برای {n} معامله): {np.percentile(boots, 2.5):+.3f} تا {np.percentile(boots, 97.5):+.3f}")
+    print(f"میانگین R استراتژی بهتر از {pct:.1f}% نمونه‌های تصادفی است.")
+    if pct < 5:
+        print("➡️ استراتژی به‌طور معنی‌دار از ورود تصادفی «بدتر» است.")
+    elif pct > 95:
+        print("➡️ استراتژی به‌طور معنی‌دار از ورود تصادفی بهتر است.")
+    else:
+        print("➡️ تفاوت معنی‌داری با ورود تصادفی دیده نمی‌شود؛ فیلترهای ICT لبه‌ای اضافه نکرده‌اند.")
+    print("(ورودهای تصادفی هم‌بسته‌اند و ۹۰ روز یک رژیم است؛ نتیجه را قطعی نگیر.)")
+    print("=" * 56)
+
+
+# ----------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=90, help="طول بازه بک‌تست به روز")
@@ -329,6 +483,9 @@ def main():
     ap.add_argument("--cooldown", type=int, default=90)
     ap.add_argument("--no-guard", action="store_true", help="بدون SignalGuard")
     ap.add_argument("--out", default="trades.csv")
+    ap.add_argument("--no-analysis", action="store_true", help="تحلیل MFE/RR/ورود تصادفی را اجرا نکن")
+    ap.add_argument("--samples", type=int, default=100, help="ورود تصادفی به‌ازای هر معامله (در تحلیل)")
+    ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
 
     print("در حال دریافت داده تاریخی ...")
@@ -362,6 +519,9 @@ def main():
         out = pd.DataFrame(all_trades).sort_values("entry_time")
         out.to_csv(args.out, index=False)
         print(f"\nلیست تک‌تک معاملات در {args.out} ذخیره شد.")
+
+        if not args.no_analysis:
+            analyze_trades(all_trades, data, args.max_bars, samples=args.samples, seed=args.seed)
 
 
 if __name__ == "__main__":
