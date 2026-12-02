@@ -7,19 +7,19 @@ import pandas as pd
 
 logger = logging.getLogger("ict_strategy")
 
-STRATEGY_VERSION = "6.1"
+STRATEGY_VERSION = "6.2"
 MIN_CANDLES = 120
 
 ATR_PERIOD = 14
 SWING_LOOKBACK = 4
-MIN_IMPULSE_ATR = 1.6
+MIN_IMPULSE_ATR = 1.8
 VOL_MULTIPLIER = 1.4
-FIBO_MIN = 0.60
-FIBO_MAX = 0.80
-MIN_STOP_ATR = 0.5
+FIBO_MIN = 0.618
+FIBO_MAX = 0.786
+MIN_STOP_ATR = 0.8
 MAX_STOP_ATR = 2.5
-STOP_BUFFER_ATR = 0.25
-RR_RATIO = 2.2
+STOP_BUFFER_ATR = 0.3
+RR_RATIO = 2.4
 
 FEE_PCT_PER_SIDE = 0.0005
 SLIPPAGE_PCT_PER_SIDE = 0.0002
@@ -144,16 +144,16 @@ def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only
         if len(d15) < MIN_CANDLES or len(d1) < 60:
             return hold("HOLD_INSUFFICIENT_DATA", "تعداد کندل کافی نیست", symbol=symbol)
 
-        # 1. Higher Timeframe (1H) Bias
+        # 1. Higher Timeframe (1H) Trend & Separation Filter
         ema20_1h = float(d1["close"].ewm(span=20, adjust=False).mean().iloc[-1])
         ema50_1h = float(d1["close"].ewm(span=50, adjust=False).mean().iloc[-1])
         close_1h = float(d1["close"].iloc[-1])
 
-        bias_long = (close_1h > ema20_1h > ema50_1h)
-        bias_short = (close_1h < ema20_1h < ema50_1h)
+        bias_long = (close_1h > ema20_1h > ema50_1h * 1.0015)
+        bias_short = (close_1h < ema20_1h < ema50_1h * 0.9985)
 
         if not bias_long and not bias_short:
-            return hold("HOLD_NEUTRAL_1H", "روند ۱H هم‌تراز نیست", symbol=symbol)
+            return hold("HOLD_NEUTRAL_1H", "روند ۱H رنج یا ضعیف است", symbol=symbol)
 
         # 2. 15m ATR & Volume
         atr_series = calculate_atr(d15)
@@ -187,7 +187,7 @@ def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only
             "risk_reward": RR_RATIO,
         }
 
-        # 3. Bullish ICT MSS + Volume + Fibo OTE + Mandatory FVG
+        # 3. Bullish ICT MSS + Volume + Fibo OTE (0.618 - 0.786) + Mandatory FVG
         if bias_long and len(swing_highs) >= 1 and len(swing_lows) >= 1:
             for sh_idx, sh_val in reversed(swing_highs):
                 if sh_idx >= len(recent) - 3:
@@ -212,11 +212,11 @@ def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only
                 if impulse_range < MIN_IMPULSE_ATR * atr_15:
                     continue
 
-                fibo_60 = leg_high - FIBO_MIN * impulse_range
-                fibo_80 = leg_high - FIBO_MAX * impulse_range
+                fibo_618 = leg_high - FIBO_MIN * impulse_range
+                fibo_786 = leg_high - FIBO_MAX * impulse_range
 
-                if low <= fibo_60 and price >= fibo_80 and price > op:
-                    if not has_fvg_in_zone(recent, sl_idx, mss_idx + 1, "LONG", fibo_80, fibo_60):
+                if low <= fibo_618 and price >= fibo_786 and price > op:
+                    if not has_fvg_in_zone(recent, sl_idx, mss_idx + 1, "LONG", fibo_786, fibo_618):
                         continue
                     sl_cand = sl_val - STOP_BUFFER_ATR * atr_15
                     risk_cand = price - sl_cand
@@ -237,11 +237,11 @@ def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only
                             "risk_dist": risk_cand,
                             "cost_pct": ROUND_TRIP_COST_PCT,
                             "zone_id": f"LONG:OTE:{round(sl_val, 4)}:{round(leg_high, 4)}",
-                            "confidence": 85,
-                            "reason": "شکست ساختار صعودی با حجم بالا + FVG داخل ناحیه طلایی فیبو OTE",
+                            "confidence": 88,
+                            "reason": "شکست ساختار صعودی با حجم بالا + FVG داخل ناحیه فیبو OTE (0.618-0.786)",
                         }
 
-        # 4. Bearish ICT MSS + Volume + Fibo OTE + Mandatory FVG
+        # 4. Bearish ICT MSS + Volume + Fibo OTE (0.618 - 0.786) + Mandatory FVG
         if bias_short and len(swing_highs) >= 1 and len(swing_lows) >= 1:
             for sl_idx, sl_val in reversed(swing_lows):
                 if sl_idx >= len(recent) - 3:
@@ -266,11 +266,11 @@ def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only
                 if impulse_range < MIN_IMPULSE_ATR * atr_15:
                     continue
 
-                fibo_60 = leg_low + FIBO_MIN * impulse_range
-                fibo_80 = leg_low + FIBO_MAX * impulse_range
+                fibo_618 = leg_low + FIBO_MIN * impulse_range
+                fibo_786 = leg_low + FIBO_MAX * impulse_range
 
-                if high >= fibo_60 and price <= fibo_80 and price < op:
-                    if not has_fvg_in_zone(recent, sh_idx, mss_idx + 1, "SHORT", fibo_60, fibo_80):
+                if high >= fibo_618 and price <= fibo_786 and price < op:
+                    if not has_fvg_in_zone(recent, sh_idx, mss_idx + 1, "SHORT", fibo_618, fibo_786):
                         continue
                     sl_cand = sh_val + STOP_BUFFER_ATR * atr_15
                     risk_cand = sl_cand - price
@@ -291,8 +291,8 @@ def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only
                             "risk_dist": risk_cand,
                             "cost_pct": ROUND_TRIP_COST_PCT,
                             "zone_id": f"SHORT:OTE:{round(sh_val, 4)}:{round(leg_low, 4)}",
-                            "confidence": 85,
-                            "reason": "شکست ساختار نزولی با حجم بالا + FVG داخل ناحیه طلایی فیبو OTE",
+                            "confidence": 88,
+                            "reason": "شکست ساختار نزولی با حجم بالا + FVG داخل ناحیه فیبو OTE (0.618-0.786)",
                         }
 
         return hold("HOLD_WAITING_OTE", "در انتظار شکست ساختار با حجم و FVG داخل فیبو OTE", **common)
