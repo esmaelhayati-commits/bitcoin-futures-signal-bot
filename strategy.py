@@ -7,7 +7,7 @@ import pandas as pd
 
 logger = logging.getLogger("ict_strategy")
 
-STRATEGY_VERSION = "6.3"
+STRATEGY_VERSION = "6.4"
 MIN_CANDLES = 120
 
 ATR_PERIOD = 14
@@ -24,6 +24,10 @@ RR_RATIO = 2.0
 FEE_PCT_PER_SIDE = 0.0005
 SLIPPAGE_PCT_PER_SIDE = 0.0002
 ROUND_TRIP_COST_PCT = 2 * (FEE_PCT_PER_SIDE + SLIPPAGE_PCT_PER_SIDE)
+
+# حداکثر تعداد کندل مجاز بین زمان بسته‌شدن آخرین کندل و «الان» (برای لایو).
+# در بک‌تست حتماً max_stale_candles=None بدهید.
+DEFAULT_MAX_STALE_CANDLES = 2
 
 
 def _to_datetime(s: pd.Series) -> pd.Series:
@@ -42,6 +46,13 @@ def _to_datetime(s: pd.Series) -> pd.Series:
             unit = "s"
         return pd.to_datetime(num, unit=unit, utc=True, errors="coerce")
     return pd.to_datetime(s, utc=True, errors="coerce")
+
+
+def _resolve_now(now=None) -> pd.Timestamp:
+    ts = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
+    if ts.tzinfo is None:
+        ts = ts.tz_localize("UTC")
+    return ts
 
 
 def validate_data(df: pd.DataFrame, tf_minutes: int) -> pd.DataFrame:
@@ -76,12 +87,18 @@ def validate_data(df: pd.DataFrame, tf_minutes: int) -> pd.DataFrame:
 
 
 def drop_unclosed(df: pd.DataFrame, tf_minutes: int, now=None) -> pd.DataFrame:
-    now = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
-    if now.tzinfo is None:
-        now = now.tz_localize("UTC")
+    now = _resolve_now(now)
     if len(df) and df["timestamp"].iloc[-1] + pd.Timedelta(minutes=tf_minutes) > now:
         return df.iloc[:-1].reset_index(drop=True)
     return df
+
+
+def is_stale(df: pd.DataFrame, tf_minutes: int, now: pd.Timestamp, max_candles: int) -> bool:
+    """True اگر آخرین کندل بسته‌شده بیشتر از max_candles کندل از «الان» عقب باشد."""
+    if not len(df):
+        return True
+    close_time = df["timestamp"].iloc[-1] + pd.Timedelta(minutes=tf_minutes)
+    return (now - close_time) > pd.Timedelta(minutes=tf_minutes * max_candles)
 
 
 def calculate_atr(df: pd.DataFrame, period: int = ATR_PERIOD) -> pd.Series:
@@ -132,17 +149,32 @@ def hold(code: str, reason: str, **extra) -> dict:
     return res
 
 
-def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only_closed: bool = True) -> dict:
+def analyze_market(
+    df_15m,
+    df_1h,
+    df_4h=None,  # فعلاً استفاده نمی‌شود (فقط برای سازگاری امضا)
+    symbol: str = None,
+    now=None,
+    only_closed: bool = True,
+    max_stale_candles=DEFAULT_MAX_STALE_CANDLES,
+) -> dict:
     try:
+        now_ts = _resolve_now(now)
+
         d15 = validate_data(df_15m, 15)
         d1 = validate_data(df_1h, 60)
 
         if only_closed:
-            d15 = drop_unclosed(d15, 15, now)
-            d1 = drop_unclosed(d1, 60, now)
+            d15 = drop_unclosed(d15, 15, now_ts)
+            d1 = drop_unclosed(d1, 60, now_ts)
 
         if len(d15) < MIN_CANDLES or len(d1) < 60:
             return hold("HOLD_INSUFFICIENT_DATA", "تعداد کندل کافی نیست", symbol=symbol)
+
+        # فیکس ۵: چک داده کهنه (برای لایو؛ در بک‌تست max_stale_candles=None بدهید)
+        if max_stale_candles is not None:
+            if is_stale(d15, 15, now_ts, max_stale_candles) or is_stale(d1, 60, now_ts, max_stale_candles):
+                return hold("HOLD_STALE_DATA", "داده بازار کهنه است (آخرین کندل بسته‌شده خیلی قدیمی است)", symbol=symbol)
 
         # 1. Higher Timeframe (1H) Trend & Momentum Slope
         ema20_1h_s = d1["close"].ewm(span=20, adjust=False).mean()
@@ -161,7 +193,8 @@ def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only
         # 2. 15m ATR & Volume
         atr_series = calculate_atr(d15)
         atr_15 = float(atr_series.iloc[-1])
-        vol_sma = d15["volume"].rolling(20).mean()
+        # فیکس ۶: میانگین حجم ۲۰ کندل «قبلی» (بدون خود کندل جاری)
+        vol_sma = d15["volume"].rolling(20).mean().shift(1)
 
         if not np.isfinite(atr_15) or atr_15 <= 0:
             return hold("HOLD_INVALID_ATR", "مقدار ATR نامعتبر است", symbol=symbol)
@@ -177,14 +210,19 @@ def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only
         price = float(bar["close"])
         candle_time = d15["timestamp"].iloc[-1]
 
+        last_vol_avg = float(recent_vol_sma.iloc[-1])
+        vol_ratio = float(bar["volume"]) / max(last_vol_avg, 1e-9) if np.isfinite(last_vol_avg) else float("nan")
+
         common = {
             "symbol": symbol,
             "entry": price,
             "entry_price": price,
             "atr": atr_15,
-            "adx_1h": round(float(bar["volume"] / max(float(recent_vol_sma.iloc[-1]), 1e-9)), 2),
+            # فیکس ۱: قبلاً به اشتباه adx_1h نام داشت؛ این نسبت حجم کندل جاری به میانگین ۲۰ کندل قبل است
+            "vol_ratio": round(vol_ratio, 2) if np.isfinite(vol_ratio) else None,
             "structure_1h": "ICT_OTE_FVG_VOL",
-            "trend_4h": "BULLISH" if bias_long else "BEARISH",
+            # فیکس ۲: بایاس از ۱H می‌آید، نه ۴H
+            "trend_1h": "BULLISH" if bias_long else "BEARISH",
             "candle_time": candle_time.isoformat(),
             "strategy_version": STRATEGY_VERSION,
             "risk_reward": RR_RATIO,
@@ -239,7 +277,8 @@ def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only
                             "take_profit": target,
                             "risk_dist": risk_cand,
                             "cost_pct": ROUND_TRIP_COST_PCT,
-                            "zone_id": f"LONG:OTE:{round(sl_val, 4)}:{round(leg_high, 4)}",
+                            # فیکس ۴: zone_id فقط از سوینگ‌های ثابت ساخته می‌شود (نه leg_high که با رشد لگ عوض می‌شود)
+                            "zone_id": f"LONG:OTE:{round(sl_val, 4)}:{round(sh_val, 4)}",
                             "confidence": 88,
                             "reason": "شکست ساختار صعودی با حجم بالا + FVG داخل ناحیه فیبو OTE (0.618-0.786)",
                         }
@@ -293,7 +332,8 @@ def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only
                             "take_profit": target,
                             "risk_dist": risk_cand,
                             "cost_pct": ROUND_TRIP_COST_PCT,
-                            "zone_id": f"SHORT:OTE:{round(sh_val, 4)}:{round(leg_low, 4)}",
+                            # فیکس ۴
+                            "zone_id": f"SHORT:OTE:{round(sh_val, 4)}:{round(sl_val, 4)}",
                             "confidence": 88,
                             "reason": "شکست ساختار نزولی با حجم بالا + FVG داخل ناحیه فیبو OTE (0.618-0.786)",
                         }
@@ -305,11 +345,23 @@ def analyze_market(df_15m, df_1h, df_4h=None, symbol: str = None, now=None, only
         return hold("HOLD_RUNTIME_ERROR", f"خطای داخلی تحلیل: {exc}", symbol=symbol)
 
 
-def generate_signal(df_15m, df_1h, df_4h=None, symbol=None, now=None, only_closed=True):
-    return analyze_market(df_15m, df_1h, df_4h, symbol, now=now, only_closed=only_closed)
+def generate_signal(df_15m, df_1h, df_4h=None, symbol=None, now=None, only_closed=True,
+                    max_stale_candles=DEFAULT_MAX_STALE_CANDLES):
+    return analyze_market(df_15m, df_1h, df_4h, symbol, now=now, only_closed=only_closed,
+                          max_stale_candles=max_stale_candles)
 
 
 class SignalGuard:
+    """
+    فیکس ۳: ثبت وضعیت از چک جدا شد.
+
+    استفاده:
+        if guard.check(result):
+            ok = send_to_telegram(result)
+            if ok:
+                guard.commit(result)   # فقط بعد از ارسال موفق
+    """
+
     def __init__(self, cooldown_minutes: int = 90, path: str = None):
         self.cooldown = pd.Timedelta(minutes=cooldown_minutes)
         self.path = path
@@ -321,22 +373,43 @@ class SignalGuard:
             except Exception:
                 logger.exception("could not load guard state")
 
-    def allow(self, result: dict) -> bool:
+    @staticmethod
+    def _key(result: dict) -> str:
+        return f"{result.get('symbol')}:{result['side']}"
+
+    def check(self, result: dict) -> bool:
+        """فقط بررسی می‌کند؛ هیچ چیزی ذخیره نمی‌کند."""
         if result.get("signal") not in ("LONG", "SHORT"):
             return False
-        key = f"{result.get('symbol')}:{result['side']}"
         t = pd.Timestamp(result["candle_time"])
-        last = self.state.get(key)
+        last = self.state.get(self._key(result))
         if last:
-            if last["zone"] == result.get("zone_id"):
+            if last.get("zone") == result.get("zone_id"):
                 return False
             if t - pd.Timestamp(last["time"]) < self.cooldown:
                 return False
-        self.state[key] = {"time": t.isoformat(), "zone": result.get("zone_id")}
-        if self.path:
-            try:
-                with open(self.path, "w", encoding="utf-8") as f:
-                    json.dump(self.state, f)
-            except Exception:
-                logger.exception("could not save guard state")
         return True
+
+    def commit(self, result: dict) -> None:
+        """بعد از ارسال موفق سیگنال صدا زده شود."""
+        if result.get("signal") not in ("LONG", "SHORT"):
+            return
+        t = pd.Timestamp(result["candle_time"])
+        self.state[self._key(result)] = {"time": t.isoformat(), "zone": result.get("zone_id")}
+        self._save()
+
+    def _save(self) -> None:
+        if not self.path:
+            return
+        tmp = f"{self.path}.tmp"
+        try:
+            folder = os.path.dirname(self.path)
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(self.state, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, self.path)  # ذخیره اتمیک
+        except Exception:
+            logger.exception("could not save guard state")
