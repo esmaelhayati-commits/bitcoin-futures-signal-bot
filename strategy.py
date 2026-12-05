@@ -7,19 +7,16 @@ import pandas as pd
 
 logger = logging.getLogger("ict_strategy")
 
-# --- تنظیمات استراتژی ---
-STRATEGY_VERSION = "7.1-TrendDip-15m"
+STRATEGY_VERSION = "7.2-TrendDip-15m"
 MIN_CANDLES = 100
 
 ATR_PERIOD = 14
 RR_RATIO = 2.0
 STOP_LOSS_ATR_MULT = 1.5
 
-# تنظیمات فیلترها (نرم‌تر شده برای تست)
 RSI_PERIOD = 14
 EMA_FAST = 9
 EMA_SLOW = 21
-VOL_MULTIPLIER = 1.0  # حجم باید از میانگین بیشتر باشد
 
 FEE_PCT_PER_SIDE = 0.0005
 SLIPPAGE_PCT_PER_SIDE = 0.0002
@@ -118,7 +115,6 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
         d['rsi'] = 100 - (100 / (1 + rs))
         
         d['atr'] = calculate_atr(d)
-        d['vol_sma'] = d['volume'].rolling(20).mean().shift(1)
 
         last = d.iloc[-1]
         prev = d.iloc[-2]
@@ -128,29 +124,24 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
         if not np.isfinite(atr) or atr <= 0:
             return hold("HOLD_INVALID_ATR", "مقدار ATR نامعتبر است", symbol=symbol)
 
-        vol_ratio = float(last['volume']) / max(float(last['vol_sma']), 1e-9) if np.isfinite(last['vol_sma']) else float("nan")
-
         common = {
             "symbol": symbol, "entry": price, "entry_price": price, "atr": atr,
-            "vol_ratio": round(vol_ratio, 2) if np.isfinite(vol_ratio) else None,
             "candle_time": last['timestamp'].isoformat(), "strategy_version": STRATEGY_VERSION, "risk_reward": RR_RATIO,
         }
 
-        # شرایط نرم‌تر شده
+        # فیلتر حجم حذف شد تا سیگنال‌های بیشتری برای تست تولید شود
         long_condition = (
             last['ema_fast'] > last['ema_slow'] and
             prev['rsi'] < 40 and 
             last['rsi'] > 40 and 
-            last['rsi'] < 55 and
-            vol_ratio > VOL_MULTIPLIER
+            last['rsi'] < 55
         )
 
         short_condition = (
             last['ema_fast'] < last['ema_slow'] and
             prev['rsi'] > 60 and 
             last['rsi'] < 60 and 
-            last['rsi'] > 45 and
-            vol_ratio > VOL_MULTIPLIER
+            last['rsi'] > 45
         )
 
         if long_condition:
@@ -163,7 +154,7 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
                 **common, "signal": "LONG", "side": "LONG", "code": "SIGNAL_TREND_DIP_LONG",
                 "stop": sl, "stop_loss": sl, "target": tp, "take_profit": tp,
                 "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"LONG:TREND_DIP:{round(price, 4)}",
-                "confidence": 75, "reason": "روند صعودی + بازگشت RSI + تایید حجم (15m)",
+                "confidence": 75, "reason": "روند صعودی + بازگشت RSI (15m)",
             }
 
         if short_condition:
@@ -176,7 +167,7 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
                 **common, "signal": "SHORT", "side": "SHORT", "code": "SIGNAL_TREND_DIP_SHORT",
                 "stop": sl, "stop_loss": sl, "target": tp, "take_profit": tp,
                 "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"SHORT:TREND_DIP:{round(price, 4)}",
-                "confidence": 75, "reason": "روند نزولی + بازگشت RSI + تایید حجم (15m)",
+                "confidence": 75, "reason": "روند نزولی + بازگشت RSI (15m)",
             }
 
         return hold("HOLD_WAIT", "در انتظار شرایط بازگشت در روند", **common)
