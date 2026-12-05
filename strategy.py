@@ -8,18 +8,18 @@ import pandas as pd
 logger = logging.getLogger("ict_strategy")
 
 # --- تنظیمات استراتژی ---
-STRATEGY_VERSION = "7.0-TrendDip-15m"
-MIN_CANDLES = 100  # حداقل کندل مورد نیاز برای محاسبات
+STRATEGY_VERSION = "7.1-TrendDip-15m"
+MIN_CANDLES = 100
 
 ATR_PERIOD = 14
 RR_RATIO = 2.0
 STOP_LOSS_ATR_MULT = 1.5
 
-# تنظیمات فیلترها
+# تنظیمات فیلترها (نرم‌تر شده برای تست)
 RSI_PERIOD = 14
 EMA_FAST = 9
 EMA_SLOW = 21
-VOL_MULTIPLIER = 1.2  # حجم باید ۲۰٪ بیشتر از میانگین باشد
+VOL_MULTIPLIER = 1.0  # حجم باید از میانگین بیشتر باشد
 
 FEE_PCT_PER_SIDE = 0.0005
 SLIPPAGE_PCT_PER_SIDE = 0.0002
@@ -33,14 +33,10 @@ def _to_datetime(s: pd.Series) -> pd.Series:
     num = pd.to_numeric(s, errors="coerce")
     if num.notna().mean() > 0.9:
         med = num.dropna().abs().median()
-        if med > 1e17:
-            unit = "ns"
-        elif med > 1e14:
-            unit = "us"
-        elif med > 1e11:
-            unit = "ms"
-        else:
-            unit = "s"
+        if med > 1e17: unit = "ns"
+        elif med > 1e14: unit = "us"
+        elif med > 1e11: unit = "ms"
+        else: unit = "s"
         return pd.to_datetime(num, unit=unit, utc=True, errors="coerce")
     return pd.to_datetime(s, utc=True, errors="coerce")
 
@@ -54,30 +50,24 @@ def validate_data(df: pd.DataFrame, tf_minutes: int) -> pd.DataFrame:
     required = ["open", "high", "low", "close", "volume"]
     if not isinstance(df, pd.DataFrame):
         raise TypeError("Input must be a DataFrame")
-
     missing = [c for c in required if c not in df.columns]
     if missing:
         raise ValueError(f"Missing columns: {missing}")
-
     out = df.copy()
     if "timestamp" not in out.columns:
         if isinstance(out.index, pd.DatetimeIndex):
             out["timestamp"] = out.index
         else:
             raise ValueError("A 'timestamp' column (or DatetimeIndex) is required")
-
     out["timestamp"] = _to_datetime(out["timestamp"])
     out = out.dropna(subset=["timestamp"]).sort_values("timestamp").drop_duplicates(subset=["timestamp"])
-
     for col in required:
         out[col] = pd.to_numeric(out[col], errors="coerce")
-
     out = out.replace([np.inf, -np.inf], np.nan).dropna(subset=required)
     out = out[
         (out["open"] > 0) & (out["high"] > 0) & (out["low"] > 0) & (out["close"] > 0)
         & (out["volume"] >= 0) & (out["high"] >= out["low"])
     ].reset_index(drop=True)
-
     return out[["timestamp"] + required]
 
 def drop_unclosed(df: pd.DataFrame, tf_minutes: int, now=None) -> pd.DataFrame:
@@ -102,56 +92,36 @@ def calculate_atr(df: pd.DataFrame, period: int = ATR_PERIOD) -> pd.Series:
     return tr.ewm(alpha=1 / period, adjust=False).mean()
 
 def hold(code: str, reason: str, **extra) -> dict:
-    res = {
-        "signal": "HOLD", "side": "HOLD", "code": code, "confidence": 0,
-        "reason": reason, "strategy_version": STRATEGY_VERSION,
-    }
+    res = {"signal": "HOLD", "side": "HOLD", "code": code, "confidence": 0, "reason": reason, "strategy_version": STRATEGY_VERSION}
     res.update(extra)
     return res
 
-def analyze_market(
-    df_15m,
-    df_1h=None,  # فعلاً استفاده نمی‌شود (فقط برای سازگاری با bot.py)
-    df_4h=None, 
-    symbol: str = None,
-    now=None,
-    only_closed: bool = True,
-    max_stale_candles=DEFAULT_MAX_STALE_CANDLES,
-) -> dict:
+def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None, only_closed: bool = True, max_stale_candles=DEFAULT_MAX_STALE_CANDLES) -> dict:
     try:
         now_ts = _resolve_now(now)
-
         d = validate_data(df_15m, 15)
-
         if only_closed:
             d = drop_unclosed(d, 15, now_ts)
-
         if len(d) < MIN_CANDLES:
             return hold("HOLD_INSUFFICIENT_DATA", "تعداد کندل کافی نیست", symbol=symbol)
-
         if max_stale_candles is not None:
             if is_stale(d, 15, now_ts, max_stale_candles):
                 return hold("HOLD_STALE_DATA", "داده بازار کهنه است", symbol=symbol)
 
-        # 1. محاسبه اندیکاتورها
         d['ema_fast'] = d['close'].ewm(span=EMA_FAST, adjust=False).mean()
         d['ema_slow'] = d['close'].ewm(span=EMA_SLOW, adjust=False).mean()
         
-        # RSI
         delta = d['close'].diff()
         gain = (delta.where(delta > 0, 0)).rolling(RSI_PERIOD).mean()
         loss = (-delta.where(delta < 0, 0)).rolling(RSI_PERIOD).mean()
         rs = gain / loss
         d['rsi'] = 100 - (100 / (1 + rs))
         
-        # ATR و حجم
         d['atr'] = calculate_atr(d)
         d['vol_sma'] = d['volume'].rolling(20).mean().shift(1)
 
-        # 2. بررسی آخرین کندل بسته‌شده
         last = d.iloc[-1]
         prev = d.iloc[-2]
-        
         price = float(last['close'])
         atr = float(last['atr'])
         
@@ -161,30 +131,24 @@ def analyze_market(
         vol_ratio = float(last['volume']) / max(float(last['vol_sma']), 1e-9) if np.isfinite(last['vol_sma']) else float("nan")
 
         common = {
-            "symbol": symbol,
-            "entry": price,
-            "entry_price": price,
-            "atr": atr,
+            "symbol": symbol, "entry": price, "entry_price": price, "atr": atr,
             "vol_ratio": round(vol_ratio, 2) if np.isfinite(vol_ratio) else None,
-            "candle_time": last['timestamp'].isoformat(),
-            "strategy_version": STRATEGY_VERSION,
-            "risk_reward": RR_RATIO,
+            "candle_time": last['timestamp'].isoformat(), "strategy_version": STRATEGY_VERSION, "risk_reward": RR_RATIO,
         }
 
-        # 3. شرط خرید: روند صعودی (EMA) + RSI از اشباع فروش برگشته + تایید حجم
+        # شرایط نرم‌تر شده
         long_condition = (
             last['ema_fast'] > last['ema_slow'] and
-            prev['rsi'] < 35 and 
-            last['rsi'] > 35 and 
+            prev['rsi'] < 40 and 
+            last['rsi'] > 40 and 
             last['rsi'] < 55 and
             vol_ratio > VOL_MULTIPLIER
         )
 
-        # 4. شرط فروش: روند نزولی (EMA) + RSI از اشباع خرید برگشته + تایید حجم
         short_condition = (
             last['ema_fast'] < last['ema_slow'] and
-            prev['rsi'] > 65 and 
-            last['rsi'] < 65 and 
+            prev['rsi'] > 60 and 
+            last['rsi'] < 60 and 
             last['rsi'] > 45 and
             vol_ratio > VOL_MULTIPLIER
         )
@@ -195,21 +159,11 @@ def analyze_market(
             cost = price * ROUND_TRIP_COST_PCT
             reward = RR_RATIO * (risk + cost) + cost
             tp = price + reward
-            
             return {
-                **common,
-                "signal": "LONG",
-                "side": "LONG",
-                "code": "SIGNAL_TREND_DIP_LONG",
-                "stop": sl,
-                "stop_loss": sl,
-                "target": tp,
-                "take_profit": tp,
-                "risk_dist": risk,
-                "cost_pct": ROUND_TRIP_COST_PCT,
-                "zone_id": f"LONG:TREND_DIP:{round(price, 4)}",
-                "confidence": 75,
-                "reason": "روند صعودی + بازگشت RSI از اشباع فروش + تایید حجم (15m)",
+                **common, "signal": "LONG", "side": "LONG", "code": "SIGNAL_TREND_DIP_LONG",
+                "stop": sl, "stop_loss": sl, "target": tp, "take_profit": tp,
+                "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"LONG:TREND_DIP:{round(price, 4)}",
+                "confidence": 75, "reason": "روند صعودی + بازگشت RSI + تایید حجم (15m)",
             }
 
         if short_condition:
@@ -218,21 +172,11 @@ def analyze_market(
             cost = price * ROUND_TRIP_COST_PCT
             reward = RR_RATIO * (risk + cost) + cost
             tp = price - reward
-            
             return {
-                **common,
-                "signal": "SHORT",
-                "side": "SHORT",
-                "code": "SIGNAL_TREND_DIP_SHORT",
-                "stop": sl,
-                "stop_loss": sl,
-                "target": tp,
-                "take_profit": tp,
-                "risk_dist": risk,
-                "cost_pct": ROUND_TRIP_COST_PCT,
-                "zone_id": f"SHORT:TREND_DIP:{round(price, 4)}",
-                "confidence": 75,
-                "reason": "روند نزولی + بازگشت RSI از اشباع خرید + تایید حجم (15m)",
+                **common, "signal": "SHORT", "side": "SHORT", "code": "SIGNAL_TREND_DIP_SHORT",
+                "stop": sl, "stop_loss": sl, "target": tp, "take_profit": tp,
+                "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"SHORT:TREND_DIP:{round(price, 4)}",
+                "confidence": 75, "reason": "روند نزولی + بازگشت RSI + تایید حجم (15m)",
             }
 
         return hold("HOLD_WAIT", "در انتظار شرایط بازگشت در روند", **common)
@@ -241,16 +185,11 @@ def analyze_market(
         logger.exception("analyze_market failed for %s", symbol)
         return hold("HOLD_RUNTIME_ERROR", f"خطای داخلی تحلیل: {exc}", symbol=symbol)
 
-
-def generate_signal(df_15m, df_1h=None, df_4h=None, symbol=None, now=None, only_closed=True,
-                    max_stale_candles=DEFAULT_MAX_STALE_CANDLES):
-    # این تابع با امضای قبلی سازگار است تا در bot.py خطا نگیرید
-    return analyze_market(df_15m, df_1h, df_4h, symbol, now=now, only_closed=only_closed,
-                          max_stale_candles=max_stale_candles)
-
+def generate_signal(df_15m, df_1h=None, df_4h=None, symbol=None, now=None, only_closed=True, max_stale_candles=DEFAULT_MAX_STALE_CANDLES):
+    return analyze_market(df_15m, df_1h, df_4h, symbol, now=now, only_closed=only_closed, max_stale_candles=max_stale_candles)
 
 class SignalGuard:
-    def __init__(self, cooldown_minutes: int = 45, path: str = None): # کول‌داون ۴۵ دقیقه
+    def __init__(self, cooldown_minutes: int = 45, path: str = None):
         self.cooldown = pd.Timedelta(minutes=cooldown_minutes)
         self.path = path
         self.state = {}
