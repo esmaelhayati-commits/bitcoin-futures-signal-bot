@@ -2,66 +2,86 @@ import pandas as pd
 import numpy as np
 import requests
 import time
-from datetime import datetime, timedelta, timezone
 import logging
+from datetime import datetime, timedelta, timezone
 
-# ایمپورت کردن استراتژی شما
+# ایمپورت کردن استراتژی
 from strategy import analyze_market
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
-def fetch_binance_klines(symbol="BTCUSDT", interval="15m", days=90):
-    """دریافت داده‌های تاریخی از بایننس"""
-    url = "https://api.binance.com/api/v3/klines"
+def fetch_xt_klines(symbol="btc_usdt", interval="15m", days=90):
+    """دریافت داده تاریخی از صرافی XT (اسپات)"""
+    url = "https://sapi.xt.com/v4/public/kline"
+    
     end_time = int(datetime.now(timezone.utc).timestamp() * 1000)
     start_time = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp() * 1000)
     
     all_data = []
     current_start = start_time
     
-    logging.info(f"در حال دریافت داده‌های {days} روز گذشته برای {symbol}...")
+    logging.info(f"در حال دریافت داده‌های {days} روز گذشته از XT برای {symbol}...")
     
     while current_start < end_time:
         params = {
             "symbol": symbol,
             "interval": interval,
             "startTime": current_start,
+            "endTime": min(current_start + (1000 * 15 * 60 * 1000), end_time),
             "limit": 1000
         }
         try:
             res = requests.get(url, params=params, timeout=10)
             res.raise_for_status()
             data = res.json()
-            if not data:
+            
+            if data.get("rc") != 0:
+                logging.error(f"خطا از سمت XT: {data.get('mc', 'Unknown error')}")
                 break
-            all_data.extend(data)
-            current_start = data[-1][0] + 1
-            time.sleep(0.1) # جلوگیری از محدودیت API
+                
+            klines = data.get("result", [])
+            if not klines:
+                break
+                
+            all_data.extend(klines)
+            
+            last_ts = klines[-1]["t"]
+            if last_ts <= current_start:
+                break
+            current_start = last_ts + 1
+            
+            time.sleep(0.15) # رعایت محدودیت نرخ درخواست
+            
         except Exception as e:
-            logging.error(f"خطا در دریافت داده: {e}")
+            logging.error(f"خطا در دریافت داده از XT: {e}")
             break
 
-    df = pd.DataFrame(all_data, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume', 'close_time', 'qav', 'num_trades', 'taker_base_vol', 'taker_quote_vol', 'ignore'])
+    if not all_data:
+        return pd.DataFrame()
+
+    df = pd.DataFrame(all_data)
+    df = df.rename(columns={
+        't': 'timestamp', 'o': 'open', 'h': 'high', 
+        'l': 'low', 'c': 'close', 'v': 'volume'
+    })
     df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms', utc=True)
-    for col in ['open', 'high', 'low', 'close', 'volume']:
-        df[col] = df[col].astype(float)
     
+    for col in ['open', 'high', 'low', 'close', 'volume']:
+        df[col] = pd.to_numeric(df[col], errors='coerce')
+    
+    df = df.sort_values('timestamp').drop_duplicates('timestamp').reset_index(drop=True)
     return df[['timestamp', 'open', 'high', 'low', 'close', 'volume']]
 
-def run_backtest(df, symbol="BTCUSDT"):
+def run_backtest(df, symbol="btc_usdt"):
     """اجرای بک‌تست روی دیتافریم"""
     trades = []
-    # برای سرعت بیشتر، از هر ۴ کندل یکبار استراتژی را چک می‌کنیم (هر ۱ ساعت)
-    # در لایو، بات هر ۱۵ دقیقه چک می‌کند. اگر می‌خواهید دقیق‌تر باشد، استپ را 1 کنید.
+    # استپ 4 یعنی هر 1 ساعت یکبار استراتژی چک می‌شود (چون کندل 15 دقیقه است)
     step = 4 
     
     logging.info(f"شروع بک‌تست روی {len(df)} کندل...")
     
     for i in range(100, len(df), step):
-        # دیتای تا این لحظه
         df_slice = df.iloc[:i].copy()
-        
-        # زمان کندل فعلی
         current_time = df_slice['timestamp'].iloc[-1]
         
         # دریافت سیگنال
@@ -73,7 +93,7 @@ def run_backtest(df, symbol="BTCUSDT"):
             tp = signal['target']
             side = signal['signal']
             
-            # شبیه‌سازی معامله در کندل‌های بعدی
+            # شبیه‌سازی معامله در کندل‌های بعدی (تا سقف 100 کندل)
             for j in range(i, min(i + 100, len(df))):
                 high = df['high'].iloc[j]
                 low = df['low'].iloc[j]
@@ -88,34 +108,32 @@ def run_backtest(df, symbol="BTCUSDT"):
                     if low <= tp: hit_tp = True
                     if high >= sl: hit_sl = True
                 
-                # اگر هر دو در یک کندل لمس شدند، فرض می‌کنیم SL اول خورده (بدبینانه)
-                if hit_sl and hit_tp:
+                # بدبینانه: اگر در یک کندل هم TP و هم SL لمس شد، فرض می‌کنیم SL اول خورده
+                if hit_sl:
                     trades.append({'result': 'LOSS', 'entry_time': current_time, 'exit_time': df['timestamp'].iloc[j]})
                     break
                 elif hit_tp:
                     trades.append({'result': 'WIN', 'entry_time': current_time, 'exit_time': df['timestamp'].iloc[j]})
                     break
-                elif hit_sl:
-                    trades.append({'result': 'LOSS', 'entry_time': current_time, 'exit_time': df['timestamp'].iloc[j]})
-                    break
             else:
-                # اگر نه TP خورد نه SL (تایم‌آوت)
+                # تایم‌آوت
                 trades.append({'result': 'TIMEOUT', 'entry_time': current_time, 'exit_time': df['timestamp'].iloc[i+99]})
 
     return pd.DataFrame(trades)
 
 if __name__ == "__main__":
-    symbol = "BTCUSDT"
+    # تنظیمات
+    symbol_xt = "btc_usdt"  # فرمت XT
     days = 90
     
     # 1. دریافت داده
-    df = fetch_binance_klines(symbol=symbol, interval="15m", days=days)
+    df = fetch_xt_klines(symbol=symbol_xt, interval="15m", days=days)
     if df.empty:
-        print("داده‌ای دریافت نشد.")
+        print("داده‌ای دریافت نشد. لطفا اتصال اینترنت یا نماد را بررسی کنید.")
         exit()
 
     # 2. اجرای بک‌تست
-    results = run_backtest(df, symbol=symbol)
+    results = run_backtest(df, symbol=symbol_xt)
     
     # 3. محاسبه آمار
     if results.empty:
@@ -129,7 +147,7 @@ if __name__ == "__main__":
         win_rate = (wins / (wins + losses)) * 100 if (wins + losses) > 0 else 0
         
         print("\n" + "="*40)
-        print(f"📊 نتایج بک‌تست برای {symbol} (۳ ماه گذشته)")
+        print(f"📊 نتایج بک‌تست برای {symbol_xt} (۳ ماه گذشته)")
         print("="*40)
         print(f"تعداد کل سیگنال‌ها: {total_trades}")
         print(f"✅ معاملات برنده (TP): {wins}")
@@ -138,6 +156,3 @@ if __name__ == "__main__":
         print("-" * 40)
         print(f"🎯 وین‌ریت (Win Rate): {win_rate:.2f}%")
         print("="*40)
-        
-        # اگر خواستید جزئیات را ببینید:
-        # print(results.head(10))
