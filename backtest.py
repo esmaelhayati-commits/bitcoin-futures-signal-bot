@@ -11,7 +11,6 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 
 def fetch_xt_klines(symbol="btc_usdt", interval="15m", days=90):
     url = "https://sapi.xt.com/v4/public/kline"
-    # روش جدید: از زمان حال به عقب می‌رویم
     end_time = int(datetime.now(timezone.utc).timestamp() * 1000)
     target_start = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp() * 1000)
     
@@ -41,15 +40,12 @@ def fetch_xt_klines(symbol="btc_usdt", interval="15m", days=90):
             if not klines:
                 break
                 
-            # داده‌ها را به ابتدای لیست اضافه می‌کنیم تا ترتیب زمانی حفظ شود
             all_data = klines + all_data
             
-            # اولین کندل این بسته را پیدا می‌کنیم
             first_ts = klines[0]["t"]
             if first_ts >= current_end:
-                break # جلوگیری از حلقه بی‌نهایت
+                break
             
-            # برای درخواست بعدی، endTime را برابر با اولین کندل این بسته منهای 1 میلی‌ثانیه می‌گذاریم
             current_end = first_ts - 1
             time.sleep(0.2)
             
@@ -66,16 +62,12 @@ def fetch_xt_klines(symbol="btc_usdt", interval="15m", days=90):
     for col in ['open', 'high', 'low', 'close', 'volume']:
         df[col] = pd.to_numeric(df[col], errors='coerce')
     
-    # حذف تکراری‌ها و مرتب‌سازی
     df = df.sort_values('timestamp').drop_duplicates('timestamp').reset_index(drop=True)
-    
-    # فیلتر کردن داده‌های خارج از بازه
     df = df[df['timestamp'] >= pd.to_datetime(target_start, unit='ms', utc=True)]
     return df[['timestamp', 'open', 'high', 'low', 'close', 'volume']]
 
 def run_backtest(df, symbol="btc_usdt"):
     trades = []
-    # استپ 4 یعنی هر 1 ساعت چک می‌کند
     step = 4 
     
     logging.info(f"شروع بک‌تست روی {len(df)} کندل...")
