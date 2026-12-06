@@ -7,16 +7,21 @@ import pandas as pd
 
 logger = logging.getLogger("ict_strategy")
 
-STRATEGY_VERSION = "7.2-TrendDip-15m"
+# --- تنظیمات استراتژی ---
+STRATEGY_VERSION = "7.3-TrendDip-ADX-15m"
 MIN_CANDLES = 100
 
 ATR_PERIOD = 14
-RR_RATIO = 2.0
+RR_RATIO = 1.5  # نسبت ریسک به ریوارد کاهش یافت
 STOP_LOSS_ATR_MULT = 1.5
 
+# تنظیمات فیلترها
 RSI_PERIOD = 14
 EMA_FAST = 9
 EMA_SLOW = 21
+ADX_PERIOD = 14
+ADX_THRESHOLD = 25  # حداقل قدرت روند
+VOL_MULTIPLIER = 1.5  # حجم باید ۵۰٪ بیشتر از میانگین باشد
 
 FEE_PCT_PER_SIDE = 0.0005
 SLIPPAGE_PCT_PER_SIDE = 0.0002
@@ -105,16 +110,33 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
             if is_stale(d, 15, now_ts, max_stale_candles):
                 return hold("HOLD_STALE_DATA", "داده بازار کهنه است", symbol=symbol)
 
+        # محاسبه EMA
         d['ema_fast'] = d['close'].ewm(span=EMA_FAST, adjust=False).mean()
         d['ema_slow'] = d['close'].ewm(span=EMA_SLOW, adjust=False).mean()
         
+        # محاسبه RSI
         delta = d['close'].diff()
         gain = (delta.where(delta > 0, 0)).rolling(RSI_PERIOD).mean()
         loss = (-delta.where(delta < 0, 0)).rolling(RSI_PERIOD).mean()
         rs = gain / loss
         d['rsi'] = 100 - (100 / (1 + rs))
         
+        # محاسبه ATR
         d['atr'] = calculate_atr(d)
+
+        # محاسبه ADX
+        d['tr'] = np.maximum(d['high'] - d['low'], np.maximum(abs(d['high'] - d['close'].shift(1)), abs(d['low'] - d['close'].shift(1))))
+        d['up_move'] = d['high'] - d['high'].shift(1)
+        d['down_move'] = d['low'].shift(1) - d['low']
+        d['plus_dm'] = np.where((d['up_move'] > d['down_move']) & (d['up_move'] > 0), d['up_move'], 0)
+        d['minus_dm'] = np.where((d['down_move'] > d['up_move']) & (d['down_move'] > 0), d['down_move'], 0)
+        d['plus_di'] = 100 * (d['plus_dm'].ewm(alpha=1/ADX_PERIOD, adjust=False).mean() / d['tr'].ewm(alpha=1/ADX_PERIOD, adjust=False).mean())
+        d['minus_di'] = 100 * (d['minus_dm'].ewm(alpha=1/ADX_PERIOD, adjust=False).mean() / d['tr'].ewm(alpha=1/ADX_PERIOD, adjust=False).mean())
+        d['dx'] = 100 * abs(d['plus_di'] - d['minus_di']) / (d['plus_di'] + d['minus_di'])
+        d['adx'] = d['dx'].ewm(alpha=1/ADX_PERIOD, adjust=False).mean()
+
+        # حجم
+        d['vol_sma'] = d['volume'].rolling(20).mean().shift(1)
 
         last = d.iloc[-1]
         prev = d.iloc[-2]
@@ -124,24 +146,31 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
         if not np.isfinite(atr) or atr <= 0:
             return hold("HOLD_INVALID_ATR", "مقدار ATR نامعتبر است", symbol=symbol)
 
+        vol_ratio = float(last['volume']) / max(float(last['vol_sma']), 1e-9) if np.isfinite(last['vol_sma']) else 0
+
         common = {
             "symbol": symbol, "entry": price, "entry_price": price, "atr": atr,
+            "vol_ratio": round(vol_ratio, 2), "adx": round(float(last['adx']), 2),
             "candle_time": last['timestamp'].isoformat(), "strategy_version": STRATEGY_VERSION, "risk_reward": RR_RATIO,
         }
 
-        # فیلتر حجم حذف شد تا سیگنال‌های بیشتری برای تست تولید شود
+        # شرایط سیگنال با فیلترهای جدید
         long_condition = (
             last['ema_fast'] > last['ema_slow'] and
             prev['rsi'] < 40 and 
             last['rsi'] > 40 and 
-            last['rsi'] < 55
+            last['rsi'] < 55 and
+            last['adx'] > ADX_THRESHOLD and
+            vol_ratio > VOL_MULTIPLIER
         )
 
         short_condition = (
             last['ema_fast'] < last['ema_slow'] and
             prev['rsi'] > 60 and 
             last['rsi'] < 60 and 
-            last['rsi'] > 45
+            last['rsi'] > 45 and
+            last['adx'] > ADX_THRESHOLD and
+            vol_ratio > VOL_MULTIPLIER
         )
 
         if long_condition:
@@ -154,7 +183,7 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
                 **common, "signal": "LONG", "side": "LONG", "code": "SIGNAL_TREND_DIP_LONG",
                 "stop": sl, "stop_loss": sl, "target": tp, "take_profit": tp,
                 "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"LONG:TREND_DIP:{round(price, 4)}",
-                "confidence": 75, "reason": "روند صعودی + بازگشت RSI (15m)",
+                "confidence": 80, "reason": "روند صعودی + بازگشت RSI + تایید ADX و حجم (15m)",
             }
 
         if short_condition:
@@ -167,7 +196,7 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
                 **common, "signal": "SHORT", "side": "SHORT", "code": "SIGNAL_TREND_DIP_SHORT",
                 "stop": sl, "stop_loss": sl, "target": tp, "take_profit": tp,
                 "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"SHORT:TREND_DIP:{round(price, 4)}",
-                "confidence": 75, "reason": "روند نزولی + بازگشت RSI (15m)",
+                "confidence": 80, "reason": "روند نزولی + بازگشت RSI + تایید ADX و حجم (15m)",
             }
 
         return hold("HOLD_WAIT", "در انتظار شرایط بازگشت در روند", **common)
