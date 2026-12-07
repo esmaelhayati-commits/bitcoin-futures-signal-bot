@@ -2,12 +2,11 @@ name: XT Futures 5m Signal Bot
 
 on:
   schedule:
-    # اجرای خودکار ربات هر 5 دقیقه یک‌بار
     - cron: '*/5 * * * *'
-  workflow_dispatch: # امکان اجرای دستی با یک کلیک در تب Actions
+  workflow_dispatch:
 
 permissions:
-  contents: write # اجازه به ربات برای ذخیره وضعیت سیگنال‌ها در مخزن
+  contents: write
 
 jobs:
   run-bot:
