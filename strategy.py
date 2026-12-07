@@ -7,15 +7,14 @@ import pandas as pd
 
 logger = logging.getLogger("ict_strategy")
 
-# --- تنظیمات استراتژی ---
-STRATEGY_VERSION = "8.0-Simple-RSI-EMA-15m"
+# --- تنظیمات نهایی و متعادل ---
+STRATEGY_VERSION = "9.5-Final-Balance"
 MIN_CANDLES = 100
 
 ATR_PERIOD = 14
-RR_RATIO = 1.2  # کاهش برای افزایش وین‌ریت
+RR_RATIO = 1.5
 STOP_LOSS_ATR_MULT = 1.5
 
-# تنظیمات فیلترها (ساده‌شده)
 RSI_PERIOD = 14
 EMA_FAST = 9
 EMA_SLOW = 21
@@ -90,6 +89,14 @@ def calculate_atr(df: pd.DataFrame, period: int = ATR_PERIOD) -> pd.Series:
     ], axis=1).max(axis=1)
     return tr.ewm(alpha=1 / period, adjust=False).mean()
 
+def calculate_macd(df: pd.DataFrame, fast: int = 12, slow: int = 26, signal: int = 9):
+    ema_fast = df['close'].ewm(span=fast, adjust=False).mean()
+    ema_slow = df['close'].ewm(span=slow, adjust=False).mean()
+    macd_line = ema_fast - ema_slow
+    signal_line = macd_line.ewm(span=signal, adjust=False).mean()
+    histogram = macd_line - signal_line
+    return macd_line, signal_line, histogram
+
 def hold(code: str, reason: str, **extra) -> dict:
     res = {"signal": "HOLD", "side": "HOLD", "code": code, "confidence": 0, "reason": reason, "strategy_version": STRATEGY_VERSION}
     res.update(extra)
@@ -107,19 +114,19 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
             if is_stale(d, 15, now_ts, max_stale_candles):
                 return hold("HOLD_STALE_DATA", "داده بازار کهنه است", symbol=symbol)
 
-        # محاسبه EMA
         d['ema_fast'] = d['close'].ewm(span=EMA_FAST, adjust=False).mean()
         d['ema_slow'] = d['close'].ewm(span=EMA_SLOW, adjust=False).mean()
         
-        # محاسبه RSI
         delta = d['close'].diff()
         gain = (delta.where(delta > 0, 0)).rolling(RSI_PERIOD).mean()
         loss = (-delta.where(delta < 0, 0)).rolling(RSI_PERIOD).mean()
         rs = gain / loss
         d['rsi'] = 100 - (100 / (1 + rs))
         
-        # محاسبه ATR
         d['atr'] = calculate_atr(d)
+
+        macd_line, signal_line, histogram = calculate_macd(d)
+        d['macd_hist'] = histogram
 
         last = d.iloc[-1]
         prev = d.iloc[-2]
@@ -134,17 +141,17 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
             "candle_time": last['timestamp'].isoformat(), "strategy_version": STRATEGY_VERSION, "risk_reward": RR_RATIO,
         }
 
-        # شرایط سیگنال (ساده‌شده: فقط EMA و RSI)
+        # شرایط سیگنال
         long_condition = (
             last['ema_fast'] > last['ema_slow'] and
-            prev['rsi'] < 50 and 
-            last['rsi'] > 50
+            prev['rsi'] < 50 and last['rsi'] > 50 and
+            last['macd_hist'] > 0 and last['macd_hist'] > prev['macd_hist']
         )
 
         short_condition = (
             last['ema_fast'] < last['ema_slow'] and
-            prev['rsi'] > 50 and 
-            last['rsi'] < 50
+            prev['rsi'] > 50 and last['rsi'] < 50 and
+            last['macd_hist'] < 0 and last['macd_hist'] < prev['macd_hist']
         )
 
         if long_condition:
@@ -154,10 +161,10 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
             reward = RR_RATIO * (risk + cost) + cost
             tp = price + reward
             return {
-                **common, "signal": "LONG", "side": "LONG", "code": "SIGNAL_SIMPLE_LONG",
+                **common, "signal": "LONG", "side": "LONG", "code": "SIGNAL_FINAL_LONG",
                 "stop": sl, "stop_loss": sl, "target": tp, "take_profit": tp,
-                "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"LONG:SIMPLE:{round(price, 4)}",
-                "confidence": 70, "reason": "روند صعودی (EMA) + عبور RSI از 50 به بالا (15m)",
+                "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"LONG:FINAL:{round(price, 4)}",
+                "confidence": 80, "reason": "سیگنال نهایی: EMA + RSI + MACD",
             }
 
         if short_condition:
@@ -167,10 +174,10 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
             reward = RR_RATIO * (risk + cost) + cost
             tp = price - reward
             return {
-                **common, "signal": "SHORT", "side": "SHORT", "code": "SIGNAL_SIMPLE_SHORT",
+                **common, "signal": "SHORT", "side": "SHORT", "code": "SIGNAL_FINAL_SHORT",
                 "stop": sl, "stop_loss": sl, "target": tp, "take_profit": tp,
-                "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"SHORT:SIMPLE:{round(price, 4)}",
-                "confidence": 70, "reason": "روند نزولی (EMA) + عبور RSI از 50 به پایین (15m)",
+                "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"SHORT:FINAL:{round(price, 4)}",
+                "confidence": 80, "reason": "سیگنال نهایی: EMA + RSI + MACD",
             }
 
         return hold("HOLD_WAIT", "در انتظار شرایط سیگنال", **common)
