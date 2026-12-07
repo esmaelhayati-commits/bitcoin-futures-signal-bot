@@ -7,12 +7,11 @@ import requests
 from strategy import analyze_fibo_strategy, LEVERAGE
 from chart import generate_signal_chart
 
-# دریافت اطلاعات تلگرام از تنظیمات امنیتی گیت‌هاب (Secrets)
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 STATE_FILE = "signal_guard_state.json"
-COOLDOWN_SECONDS = 3600  # جلوگیری از ارسال مجدد سیگنال روی یک ارز تا 1 ساعت
+COOLDOWN_SECONDS = 3600
 TIMEFRAME = "5m"
 
 def load_state():
@@ -87,7 +86,6 @@ def run_scanner():
     signals_found = 0
 
     for symbol in symbols:
-        # بررسی Cooldown (جلوگیری از اسپم روی یک ارز)
         last_sent = state.get(symbol, 0)
         if current_time - last_sent < COOLDOWN_SECONDS:
             continue
@@ -110,10 +108,9 @@ def run_scanner():
                 if os.path.exists(chart_path):
                     os.remove(chart_path)
 
-            time.sleep(0.12)  # رعایت محدودیت درخواست‌های صرافی XT
+            time.sleep(0.12)
 
         except Exception as e:
-            # رد شدن از ارزهایی که دیتای ناقص یا خطای موقت دارند
             continue
 
     save_state(state)
