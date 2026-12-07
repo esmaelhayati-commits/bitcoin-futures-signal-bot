@@ -8,20 +8,20 @@ import pandas as pd
 logger = logging.getLogger("ict_strategy")
 
 # --- تنظیمات استراتژی ---
-STRATEGY_VERSION = "7.3-TrendDip-ADX-15m"
+STRATEGY_VERSION = "7.4-TrendDip-Balanced-15m"
 MIN_CANDLES = 100
 
 ATR_PERIOD = 14
-RR_RATIO = 1.5  # نسبت ریسک به ریوارد کاهش یافت
+RR_RATIO = 1.5  # نسبت ریسک به ریوارد
 STOP_LOSS_ATR_MULT = 1.5
 
-# تنظیمات فیلترها
+# تنظیمات فیلترها (نرم‌تر شده)
 RSI_PERIOD = 14
 EMA_FAST = 9
 EMA_SLOW = 21
 ADX_PERIOD = 14
-ADX_THRESHOLD = 25  # حداقل قدرت روند
-VOL_MULTIPLIER = 1.5  # حجم باید ۵۰٪ بیشتر از میانگین باشد
+ADX_THRESHOLD = 20  # کاهش از 25 به 20
+VOL_MULTIPLIER = 1.1  # کاهش از 1.5 به 1.1
 
 FEE_PCT_PER_SIDE = 0.0005
 SLIPPAGE_PCT_PER_SIDE = 0.0002
@@ -154,21 +154,21 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
             "candle_time": last['timestamp'].isoformat(), "strategy_version": STRATEGY_VERSION, "risk_reward": RR_RATIO,
         }
 
-        # شرایط سیگنال با فیلترهای جدید
+        # شرایط سیگنال با فیلترهای نرم‌تر
         long_condition = (
             last['ema_fast'] > last['ema_slow'] and
-            prev['rsi'] < 40 and 
-            last['rsi'] > 40 and 
-            last['rsi'] < 55 and
+            prev['rsi'] < 45 and 
+            last['rsi'] > 45 and 
+            last['rsi'] < 60 and
             last['adx'] > ADX_THRESHOLD and
             vol_ratio > VOL_MULTIPLIER
         )
 
         short_condition = (
             last['ema_fast'] < last['ema_slow'] and
-            prev['rsi'] > 60 and 
-            last['rsi'] < 60 and 
-            last['rsi'] > 45 and
+            prev['rsi'] > 55 and 
+            last['rsi'] < 55 and 
+            last['rsi'] > 40 and
             last['adx'] > ADX_THRESHOLD and
             vol_ratio > VOL_MULTIPLIER
         )
