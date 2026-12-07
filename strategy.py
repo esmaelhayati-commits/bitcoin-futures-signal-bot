@@ -1,242 +1,131 @@
-import json
-import logging
-import os
-
-import numpy as np
 import pandas as pd
+import numpy as np
 
-logger = logging.getLogger("ict_strategy")
+LEVERAGE = 25
+LOOKBACK = 100
 
-# --- تنظیمات استراتژی برای تایم‌فریم 4 ساعته ---
-STRATEGY_VERSION = "10.0-4H-Final"
-MIN_CANDLES = 100  # برای 4 ساعته، 100 کندل کافی است
+def calculate_rsi(series, period=14):
+    delta = series.diff()
+    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
+    rs = gain / loss
+    return 100 - (100 / (1 + rs))
 
-ATR_PERIOD = 14
-RR_RATIO = 1.5
-STOP_LOSS_ATR_MULT = 1.5
+def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=25):
+    """
+    مدیریت دقیق ریسک و لیکوئیدیشن برای اهرم 25
+    فاصله لیکوئیدیشن در اهرم 25 حدود 3.6% است.
+    حد ضرر حداکثر روی 1.4% (35% مارجین) یا پشت سطح فیبوناچی 0.786 تنظیم می‌شود تا هرگز لیکوئید نشود.
+    """
+    liq_distance = (1 / leverage) * 0.90  # ~3.6% فاصله لیکوئید شدن (مارجین ایزوله)
+    max_sl_pct = 0.014  # حداکثر 1.4% فاصله تا استاپ‌لاس
 
-RSI_PERIOD = 14
-EMA_FAST = 9
-EMA_SLOW = 21
+    if side == 'SHORT':
+        approx_liq = entry_price * (1 + liq_distance)
+        raw_sl = swing_extreme * 1.002  # کمی بالاتر از سقف موج
+        max_sl = entry_price * (1 + max_sl_pct)
+        stop_loss = min(raw_sl, max_sl)  # انتخاب ایمن‌ترین حد ضرر نزدیک‌تر
+        risk = stop_loss - entry_price
+        take_profit_1 = entry_price - (risk * 1.5)  # ریسک به ریوارد 1 به 1.5
+        take_profit_2 = entry_price - (risk * 2.5)  # ریسک به ریوارد 1 به 2.5
+    else:  # LONG
+        approx_liq = entry_price * (1 - liq_distance)
+        raw_sl = swing_extreme * 0.998  # کمی پایین‌تر از کف موج
+        max_sl = entry_price * (1 - max_sl_pct)
+        stop_loss = max(raw_sl, max_sl)
+        risk = entry_price - stop_loss
+        take_profit_1 = entry_price + (risk * 1.5)
+        take_profit_2 = entry_price + (risk * 2.5)
 
-FEE_PCT_PER_SIDE = 0.0005
-SLIPPAGE_PCT_PER_SIDE = 0.0002
-ROUND_TRIP_COST_PCT = 2 * (FEE_PCT_PER_SIDE + SLIPPAGE_PCT_PER_SIDE)
+    # محاسبه درصد ریسک روی مارجین با اهرم 25
+    sl_pct = abs(stop_loss - entry_price) / entry_price * 100
+    margin_risk_pct = round(sl_pct * leverage, 1)
 
-DEFAULT_MAX_STALE_CANDLES = 2
-TF_MINUTES = 240  # 4 ساعت = 240 دقیقه
+    return {
+        'liq': round(approx_liq, 6),
+        'sl': round(stop_loss, 6),
+        'tp1': round(take_profit_1, 6),
+        'tp2': round(take_profit_2, 6),
+        'margin_risk_pct': margin_risk_pct
+    }
 
-def _to_datetime(s: pd.Series) -> pd.Series:
-    if pd.api.types.is_datetime64_any_dtype(s):
-        return pd.to_datetime(s, utc=True)
-    num = pd.to_numeric(s, errors="coerce")
-    if num.notna().mean() > 0.9:
-        med = num.dropna().abs().median()
-        if med > 1e17: unit = "ns"
-        elif med > 1e14: unit = "us"
-        elif med > 1e11: unit = "ms"
-        else: unit = "s"
-        return pd.to_datetime(num, unit=unit, utc=True, errors="coerce")
-    return pd.to_datetime(s, utc=True, errors="coerce")
+def analyze_fibo_strategy(df):
+    """
+    بررسی فیبوناچی در تایم‌فریم 5 دقیقه + تاییدیه ریزش (SHORT) یا صعود (LONG)
+    """
+    if len(df) < LOOKBACK:
+        return None
 
-def _resolve_now(now=None) -> pd.Timestamp:
-    ts = pd.Timestamp.now(tz="UTC") if now is None else pd.Timestamp(now)
-    if ts.tzinfo is None:
-        ts = ts.tz_localize("UTC")
-    return ts
+    df = df.copy()
+    df['rsi'] = calculate_rsi(df['close'], 14)
+    df['vol_ma'] = df['volume'].rolling(window=20).mean()
 
-def validate_data(df: pd.DataFrame, tf_minutes: int) -> pd.DataFrame:
-    required = ["open", "high", "low", "close", "volume"]
-    if not isinstance(df, pd.DataFrame):
-        raise TypeError("Input must be a DataFrame")
-    missing = [c for c in required if c not in df.columns]
-    if missing:
-        raise ValueError(f"Missing columns: {missing}")
-    out = df.copy()
-    if "timestamp" not in out.columns:
-        if isinstance(out.index, pd.DatetimeIndex):
-            out["timestamp"] = out.index
-        else:
-            raise ValueError("A 'timestamp' column (or DatetimeIndex) is required")
-    out["timestamp"] = _to_datetime(out["timestamp"])
-    out = out.dropna(subset=["timestamp"]).sort_values("timestamp").drop_duplicates(subset=["timestamp"])
-    for col in required:
-        out[col] = pd.to_numeric(out[col], errors="coerce")
-    out = out.replace([np.inf, -np.inf], np.nan).dropna(subset=required)
-    out = out[
-        (out["open"] > 0) & (out["high"] > 0) & (out["low"] > 0) & (out["close"] > 0)
-        & (out["volume"] >= 0) & (out["high"] >= out["low"])
-    ].reset_index(drop=True)
-    return out[["timestamp"] + required]
+    # بررسی کندل بسته شده قبلی (iloc[-2]) برای جلوگیری از سیگنال ناپایدار روی کندل باز
+    curr = df.iloc[-2]
+    prev = df.iloc[-3]
 
-def drop_unclosed(df: pd.DataFrame, tf_minutes: int, now=None) -> pd.DataFrame:
-    now = _resolve_now(now)
-    if len(df) and df["timestamp"].iloc[-1] + pd.Timedelta(minutes=tf_minutes) > now:
-        return df.iloc[:-1].reset_index(drop=True)
-    return df
+    recent_df = df.iloc[-LOOKBACK:-1]
+    highest_price = recent_df['high'].max()
+    lowest_price = recent_df['low'].min()
+    diff = highest_price - lowest_price
 
-def is_stale(df: pd.DataFrame, tf_minutes: int, now: pd.Timestamp, max_candles: int) -> bool:
-    if not len(df):
-        return True
-    close_time = df["timestamp"].iloc[-1] + pd.Timedelta(minutes=tf_minutes)
-    return (now - close_time) > pd.Timedelta(minutes=tf_minutes * max_candles)
+    # فیلتر نوسان: اگر دامنه نوسان کل موج کمتر از 1.2% باشد، مناسب اهرم 25 نیست
+    if diff == 0 or (diff / lowest_price) < 0.012:
+        return None
 
-def calculate_atr(df: pd.DataFrame, period: int = ATR_PERIOD) -> pd.Series:
-    prev_close = df["close"].shift(1)
-    tr = pd.concat([
-        df["high"] - df["low"],
-        (df["high"] - prev_close).abs(),
-        (df["low"] - prev_close).abs(),
-    ], axis=1).max(axis=1)
-    return tr.ewm(alpha=1 / period, adjust=False).mean()
+    high_idx = recent_df['high'].idxmax()
+    low_idx = recent_df['low'].idxmin()
 
-def calculate_macd(df: pd.DataFrame, fast: int = 12, slow: int = 26, signal: int = 9):
-    ema_fast = df['close'].ewm(span=fast, adjust=False).mean()
-    ema_slow = df['close'].ewm(span=slow, adjust=False).mean()
-    macd_line = ema_fast - ema_slow
-    signal_line = macd_line.ewm(span=signal, adjust=False).mean()
-    histogram = macd_line - signal_line
-    return macd_line, signal_line, histogram
-
-def hold(code: str, reason: str, **extra) -> dict:
-    res = {"signal": "HOLD", "side": "HOLD", "code": code, "confidence": 0, "reason": reason, "strategy_version": STRATEGY_VERSION}
-    res.update(extra)
-    return res
-
-def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None, only_closed: bool = True, max_stale_candles=DEFAULT_MAX_STALE_CANDLES) -> dict:
-    try:
-        now_ts = _resolve_now(now)
-        d = validate_data(df_15m, TF_MINUTES)
-        if only_closed:
-            d = drop_unclosed(d, TF_MINUTES, now_ts)
-        if len(d) < MIN_CANDLES:
-            return hold("HOLD_INSUFFICIENT_DATA", "تعداد کندل کافی نیست", symbol=symbol)
-        if max_stale_candles is not None:
-            if is_stale(d, TF_MINUTES, now_ts, max_stale_candles):
-                return hold("HOLD_STALE_DATA", "داده بازار کهنه است", symbol=symbol)
-
-        d['ema_fast'] = d['close'].ewm(span=EMA_FAST, adjust=False).mean()
-        d['ema_slow'] = d['close'].ewm(span=EMA_SLOW, adjust=False).mean()
-        
-        delta = d['close'].diff()
-        gain = (delta.where(delta > 0, 0)).rolling(RSI_PERIOD).mean()
-        loss = (-delta.where(delta < 0, 0)).rolling(RSI_PERIOD).mean()
-        rs = gain / loss
-        d['rsi'] = 100 - (100 / (1 + rs))
-        
-        d['atr'] = calculate_atr(d)
-
-        macd_line, signal_line, histogram = calculate_macd(d)
-        d['macd_hist'] = histogram
-
-        last = d.iloc[-1]
-        prev = d.iloc[-2]
-        price = float(last['close'])
-        atr = float(last['atr'])
-        
-        if not np.isfinite(atr) or atr <= 0:
-            return hold("HOLD_INVALID_ATR", "مقدار ATR نامعتبر است", symbol=symbol)
-
-        common = {
-            "symbol": symbol, "entry": price, "entry_price": price, "atr": atr,
-            "candle_time": last['timestamp'].isoformat(), "strategy_version": STRATEGY_VERSION, "risk_reward": RR_RATIO,
+    # سناریو 1: روند نزولی و تشخیص ریزش (SHORT) روی پولبک به فیبوناچی
+    if low_idx > high_idx:
+        fib_levels = {
+            '0.0': lowest_price,
+            '0.382': lowest_price + diff * 0.382,
+            '0.5': lowest_price + diff * 0.500,
+            '0.618': lowest_price + diff * 0.618,
+            '0.786': lowest_price + diff * 0.786,
+            '1.0': highest_price
         }
 
-        # شرایط سیگنال (همان منطق 15 دقیقه، اما در 4 ساعته)
-        long_condition = (
-            last['ema_fast'] > last['ema_slow'] and
-            prev['rsi'] < 50 and last['rsi'] > 50 and
-            last['macd_hist'] > 0 and last['macd_hist'] > prev['macd_hist']
-        )
+        # شرط ورود شورت (ریزش):
+        # 1. قیمت به ناحیه طلایی فیبو (0.5 تا 0.618) پولبک زده باشد
+        # 2. کندل تایید نزولی بسته شود و زیر 0.618 یا 0.500 باشد
+        # 3. تاییدیه مومنتوم: RSI زیر 65 و رو به پایین باشد + حجم کندل ریزشی مناسب باشد
+        touched_zone = (prev['high'] >= fib_levels['0.5']) or (curr['high'] >= fib_levels['0.5'])
+        rejected_down = (curr['close'] < curr['open']) and (curr['close'] < fib_levels['0.618'])
+        momentum_ok = (curr['rsi'] < 65) and (curr['rsi'] < prev['rsi']) and (curr['volume'] > curr['vol_ma'] * 0.8)
 
-        short_condition = (
-            last['ema_fast'] < last['ema_slow'] and
-            prev['rsi'] > 50 and last['rsi'] < 50 and
-            last['macd_hist'] < 0 and last['macd_hist'] < prev['macd_hist']
-        )
-
-        if long_condition:
-            sl = price - (atr * STOP_LOSS_ATR_MULT)
-            risk = price - sl
-            cost = price * ROUND_TRIP_COST_PCT
-            reward = RR_RATIO * (risk + cost) + cost
-            tp = price + reward
+        if touched_zone and rejected_down and momentum_ok:
+            risk_data = calculate_risk_and_liquidation(curr['close'], 'SHORT', fib_levels['0.786'], LEVERAGE)
             return {
-                **common, "signal": "LONG", "side": "LONG", "code": "SIGNAL_4H_LONG",
-                "stop": sl, "stop_loss": sl, "target": tp, "take_profit": tp,
-                "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"LONG:4H:{round(price, 4)}",
-                "confidence": 80, "reason": "سیگنال 4 ساعته: EMA + RSI + MACD",
+                'side': 'SHORT',
+                'entry': round(curr['close'], 6),
+                'fib_levels': fib_levels,
+                **risk_data
             }
 
-        if short_condition:
-            sl = price + (atr * STOP_LOSS_ATR_MULT)
-            risk = sl - price
-            cost = price * ROUND_TRIP_COST_PCT
-            reward = RR_RATIO * (risk + cost) + cost
-            tp = price - reward
+    # سناریو 2: روند صعودی و تشخیص برگشت به بالا (LONG) روی اصلاح فیبوناچی
+    elif high_idx > low_idx:
+        fib_levels = {
+            '0.0': highest_price,
+            '0.382': highest_price - diff * 0.382,
+            '0.5': highest_price - diff * 0.500,
+            '0.618': highest_price - diff * 0.618,
+            '0.786': highest_price - diff * 0.786,
+            '1.0': lowest_price
+        }
+
+        touched_zone = (prev['low'] <= fib_levels['0.5']) or (curr['low'] <= fib_levels['0.5'])
+        bounced_up = (curr['close'] > curr['open']) and (curr['close'] > fib_levels['0.618'])
+        momentum_ok = (curr['rsi'] > 35) and (curr['rsi'] > prev['rsi']) and (curr['volume'] > curr['vol_ma'] * 0.8)
+
+        if touched_zone and bounced_up and momentum_ok:
+            risk_data = calculate_risk_and_liquidation(curr['close'], 'LONG', fib_levels['0.786'], LEVERAGE)
             return {
-                **common, "signal": "SHORT", "side": "SHORT", "code": "SIGNAL_4H_SHORT",
-                "stop": sl, "stop_loss": sl, "target": tp, "take_profit": tp,
-                "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"SHORT:4H:{round(price, 4)}",
-                "confidence": 80, "reason": "سیگنال 4 ساعته: EMA + RSI + MACD",
+                'side': 'LONG',
+                'entry': round(curr['close'], 6),
+                'fib_levels': fib_levels,
+                **risk_data
             }
 
-        return hold("HOLD_WAIT", "در انتظار شرایط سیگنال", **common)
-
-    except Exception as exc:
-        logger.exception("analyze_market failed for %s", symbol)
-        return hold("HOLD_RUNTIME_ERROR", f"خطای داخلی تحلیل: {exc}", symbol=symbol)
-
-def generate_signal(df_15m, df_1h=None, df_4h=None, symbol=None, now=None, only_closed=True, max_stale_candles=DEFAULT_MAX_STALE_CANDLES):
-    return analyze_market(df_15m, df_1h, df_4h, symbol, now=now, only_closed=only_closed, max_stale_candles=max_stale_candles)
-
-class SignalGuard:
-    def __init__(self, cooldown_minutes: int = 240, path: str = None):
-        self.cooldown = pd.Timedelta(minutes=cooldown_minutes)
-        self.path = path
-        self.state = {}
-        if path and os.path.exists(path):
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    self.state = json.load(f)
-            except Exception:
-                logger.exception("could not load guard state")
-
-    @staticmethod
-    def _key(result: dict) -> str:
-        return f"{result.get('symbol')}:{result['side']}"
-
-    def check(self, result: dict) -> bool:
-        if result.get("signal") not in ("LONG", "SHORT"):
-            return False
-        t = pd.Timestamp(result["candle_time"])
-        last = self.state.get(self._key(result))
-        if last:
-            if last.get("zone") == result.get("zone_id"):
-                return False
-            if t - pd.Timestamp(last["time"]) < self.cooldown:
-                return False
-        return True
-
-    def commit(self, result: dict) -> None:
-        if result.get("signal") not in ("LONG", "SHORT"):
-            return
-        t = pd.Timestamp(result["candle_time"])
-        self.state[self._key(result)] = {"time": t.isoformat(), "zone": result.get("zone_id")}
-        self._save()
-
-    def _save(self) -> None:
-        if not self.path:
-            return
-        tmp = f"{self.path}.tmp"
-        try:
-            folder = os.path.dirname(self.path)
-            if folder:
-                os.makedirs(folder, exist_ok=True)
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self.state, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(tmp, self.path)
-        except Exception:
-            logger.exception("could not save guard state")
+    return None
