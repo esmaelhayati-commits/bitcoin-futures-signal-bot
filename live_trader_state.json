@@ -1,8 +1,7 @@
 {
-    "balance": 100.0,
-    "positions": {},
-    "trade_history": [],
-    "last_daily_report": "2026-12-07",
-    "last_weekly_report": "2026-W50",
-    "last_monthly_report": "2026-12"
+  "balance": 100.0,
+  "initial_balance": 100.0,
+  "open_positions": {},
+  "closed_trades": [],
+  "cooldowns": {}
 }
