@@ -1,197 +1,206 @@
-import pandas as pd
-import numpy as np
-import requests
 import time
-import logging
-from datetime import datetime, timedelta, timezone
+import ccxt
+import pandas as pd
+from strategy import analyze_fibo_strategy, LEVERAGE, LOOKBACK
 
-from strategy import analyze_market
+# تنظیمات بک‌تست 90 روزه
+INITIAL_BALANCE = 100.0
+RISK_PER_TRADE_PCT = 0.05  # ریسک 5% از کل حساب در هر معامله (5 دلار از 100 دلار)
+FEE_RATE = 0.0006          # کارمزد مجموع ورود و خروج (Taker Fee)
+DAYS_BACK = 90
+TIMEFRAME = '5m'
 
-logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
+# ارزهای شاخص برای تست 90 روزه (می‌توانید ارزهای دلخواهتان را اضافه کنید)
+TEST_SYMBOLS = [
+    'BTC/USDT:USDT',
+    'ETH/USDT:USDT',
+    'SOL/USDT:USDT',
+    'XRP/USDT:USDT',
+    'DOGE/USDT:USDT'
+]
 
-LEVERAGE = 25
-MIN_VOLUME_USDT = 3_000_000
-DAYS = 180
-INTERVAL = "4h"
+def fetch_90_days_data(exchange, symbol, days=90):
+    """دریافت کامل کندل‌های 5 دقیقه‌ای 90 روز اخیر به صورت مرحله‌ای"""
+    now = exchange.milliseconds()
+    since = now - (days * 24 * 60 * 60 * 1000)
+    all_ohlcv = []
 
-def get_all_futures_symbols():
-    """دریافت نمادهای فیوچرز USDT-M با حجم بالای ۳ میلیون دلار"""
-    # ۱. دریافت لیست نمادهای قابل معامله
-    url_symbols = "https://fapi.xt.com/future/market/v1/public/cg/contracts"
-    try:
-        res = requests.get(url_symbols, timeout=10)
-        res.raise_for_status()
-        data = res.json()
-        
-        # بررسی ساختار پاسخ (طبق مستندات، ممکن است لیست مستقیم باشد)
-        if not isinstance(data, list):
-            # اگر دیکشنری بود، احتمالاً در کلید result است
-            if isinstance(data, dict) and "result" in data:
-                data = data["result"]
-            else:
-                logging.error(f"ساختار پاسخ نامعتبر برای لیست نمادها: {data}")
-                return []
-
-        symbols_with_volume = []
-        for item in data:
-            symbol = item.get("symbol", "")
-            # فقط نمادهای USDT-M
-            if not symbol.endswith("_usdt"):
-                continue
-            
-            # فیلد target_volume حجم ۲۴ ساعته به دلار است [citation:1][citation:7]
-            vol_24h = float(item.get("target_volume", 0) or 0)
-            
-            if vol_24h >= MIN_VOLUME_USDT:
-                symbols_with_volume.append(symbol)
-        
-        logging.info(f"تعداد {len(symbols_with_volume)} نماد با حجم بالای {MIN_VOLUME_USDT:,} دلار پیدا شد.")
-        return symbols_with_volume
-    except Exception as e:
-        logging.error(f"خطا در دریافت لیست نمادها: {e}")
-        return []
-
-def fetch_xt_futures_klines(symbol, interval="4h", days=180):
-    """دریافت کندل از فیوچرز XT"""
-    url = "https://fapi.xt.com/future/market/v1/public/q/kline"
-    end_time = int(datetime.now(timezone.utc).timestamp() * 1000)
-    target_start = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp() * 1000)
-    
-    all_data = []
-    current_end = end_time
-    limit = 1000
-    
-    while current_end > target_start:
-        params = {
-            "symbol": symbol,
-            "interval": interval,
-            "endTime": current_end,
-            "limit": limit
-        }
+    print(f"در حال دانلود داده‌های {days} روز اخیر برای {symbol}...")
+    while since < now:
         try:
-            res = requests.get(url, params=params, timeout=10)
-            res.raise_for_status()
-            data = res.json()
-            
-            if data.get("returnCode") != 0:
-                logging.error(f"خطا برای {symbol}: {data.get('msgInfo', 'Unknown')}")
+            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, since=since, limit=1000)
+            if not ohlcv:
                 break
-                
-            klines = data.get("result", [])
-            if not klines:
-                break
-                
-            all_data = klines + all_data
-            
-            first_ts = klines[0]["t"]
-            if first_ts >= current_end:
-                break
-            current_end = first_ts - 1
-            time.sleep(0.1)
-            
+            all_ohlcv.extend(ohlcv)
+            since = ohlcv[-1][0] + (5 * 60 * 1000)  # رفتن به کندل 5 دقیقه بعدی
+            time.sleep(0.15)
         except Exception as e:
-            logging.error(f"خطا در دریافت داده {symbol}: {e}")
+            print(f"خطا در دریافت داده {symbol}: {e}")
             break
 
-    if not all_data:
-        return pd.DataFrame()
+    df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+    df.drop_duplicates(subset=['timestamp'], inplace=True)
+    df.reset_index(drop=True, inplace=True)
+    return df
 
-    df = pd.DataFrame(all_data)
-    df = df.rename(columns={'t': 'timestamp', 'o': 'open', 'h': 'high', 'l': 'low', 'c': 'close', 'v': 'volume'})
-    df['timestamp'] = pd.to_datetime(df['timestamp'], unit='ms', utc=True)
-    for col in ['open', 'high', 'low', 'close', 'volume']:
-        df[col] = pd.to_numeric(df[col], errors='coerce')
-    
-    df = df.sort_values('timestamp').drop_duplicates('timestamp').reset_index(drop=True)
-    df = df[df['timestamp'] >= pd.to_datetime(target_start, unit='ms', utc=True)]
-    return df[['timestamp', 'open', 'high', 'low', 'close', 'volume']]
+def run_backtest():
+    exchange = ccxt.xt({
+        'enableRateLimit': True,
+        'options': {'defaultType': 'swap'}
+    })
+    exchange.load_markets()
 
-def run_backtest(df, symbol, leverage=25):
-    """اجرای بک‌تست با اعمال لورج"""
-    trades = []
-    step = 2  # هر 8 ساعت (چون کندل 4 ساعته است)
-    
-    for i in range(100, len(df), step):
-        df_slice = df.iloc[:i].copy()
-        current_time = df_slice['timestamp'].iloc[-1]
-        
-        signal = analyze_market(df_slice, symbol=symbol, now=current_time, only_closed=True)
-        
-        if signal['signal'] in ['LONG', 'SHORT']:
-            sl = signal['stop']
-            tp = signal['target']
-            side = signal['signal']
-            
-            for j in range(i, min(i + 100, len(df))):
-                high = df['high'].iloc[j]
-                low = df['low'].iloc[j]
-                
-                hit_tp = False
-                hit_sl = False
-                
-                if side == 'LONG':
-                    if high >= tp: hit_tp = True
-                    if low <= sl: hit_sl = True
-                else:
-                    if low <= tp: hit_tp = True
-                    if high >= sl: hit_sl = True
-                
-                if hit_sl:
-                    trades.append({'result': 'LOSS', 'pnl': -1.0 * leverage, 'symbol': symbol})
-                    break
-                elif hit_tp:
-                    trades.append({'result': 'WIN', 'pnl': 1.5 * leverage, 'symbol': symbol})
-                    break
-            else:
-                trades.append({'result': 'TIMEOUT', 'pnl': 0, 'symbol': symbol})
+    balance = INITIAL_BALANCE
+    peak_balance = INITIAL_BALANCE
+    max_drawdown = 0.0
 
-    return pd.DataFrame(trades)
+    total_trades = 0
+    wins = 0
+    losses = 0
+    liquidations = 0
+    trade_logs = []
 
-if __name__ == "__main__":
-    symbols = get_all_futures_symbols()
-    if not symbols:
-        print("هیچ نمادی پیدا نشد.")
-        exit()
-
-    all_trades = []
-    
-    for idx, symbol in enumerate(symbols):
-        logging.info(f"پردازش {idx+1}/{len(symbols)}: {symbol}")
-        
-        df = fetch_xt_futures_klines(symbol, interval=INTERVAL, days=DAYS)
-        if df.empty or len(df) < 200:
-            logging.warning(f"داده کافی برای {symbol} وجود ندارد. رد شد.")
+    for symbol in TEST_SYMBOLS:
+        df = fetch_90_days_data(exchange, symbol, DAYS_BACK)
+        if len(df) < LOOKBACK + 50:
+            print(f"داده کافی برای {symbol} یافت نشد.")
             continue
 
-        results = run_backtest(df, symbol, leverage=LEVERAGE)
-        if not results.empty:
-            all_trades.append(results)
+        print(f"شروع شبیه‌سازی روی {len(df)} کندل برای {symbol}...")
+        active_pos = None
 
-    if not all_trades:
-        print("هیچ سیگنالی در هیچ نمادی تولید نشد.")
-    else:
-        final_df = pd.concat(all_trades, ignore_index=True)
-        
-        total_trades = len(final_df)
-        wins = len(final_df[final_df['result'] == 'WIN'])
-        losses = len(final_df[final_df['result'] == 'LOSS'])
-        timeouts = len(final_df[final_df['result'] == 'TIMEOUT'])
-        
-        win_rate = (wins / (wins + losses)) * 100 if (wins + losses) > 0 else 0
-        total_pnl = final_df['pnl'].sum()
-        
-        print("\n" + "="*50)
-        print(f"📊 نتایج بک‌تست (تایم‌فریم ۴ ساعته - همه ارزهای فیوچرز XT)")
-        print(f"   فیلتر: حجم > {MIN_VOLUME_USDT:,} دلار | لورج: {LEVERAGE}x | بازه: {DAYS} روز")
-        print("="*50)
-        print(f"تعداد نمادهای تست شده: {len(symbols)}")
-        print(f"تعداد کل سیگنال‌ها: {total_trades}")
-        print(f"✅ معاملات برنده (TP): {wins}")
-        print(f"❌ معاملات بازنده (SL): {losses}")
-        print(f"⏳ معاملات تایم‌آوت: {timeouts}")
-        print("-" * 50)
-        print(f"🎯 وین‌ریت (Win Rate): {win_rate:.2f}%")
-        print(f"💰 مجموع سود/زیان (بر حسب واحد ریسک): {total_pnl:.2f} R")
-        print("="*50)
-        print("\n📈 نمادهای با بیشترین سیگنال:")
-        print(final_df['symbol'].value_counts().head(5))
+        # حرکت کندل به کندل در طول 90 روز
+        for i in range(LOOKBACK, len(df)):
+            candle = df.iloc[i]
+
+            # 1. اگر پوزیشن باز داریم، بررسی حد سود، حد ضرر یا لیکوئیدیشن
+            if active_pos is not None:
+                side = active_pos['side']
+                entry = active_pos['entry']
+                sl = active_pos['sl']
+                tp1 = active_pos['tp1']
+                tp2 = active_pos['tp2']
+                liq = active_pos['liq']
+                margin = active_pos['margin']
+                notional = margin * LEVERAGE
+
+                exit_price = None
+                reason = None
+
+                if side == 'LONG':
+                    if candle['low'] <= liq:
+                        exit_price = liq
+                        reason = 'LIQUIDATED'
+                    elif candle['low'] <= sl:
+                        exit_price = sl
+                        reason = 'SL'
+                    elif candle['high'] >= tp2:
+                        exit_price = tp2
+                        reason = 'TP2'
+                    elif candle['high'] >= tp1 and not active_pos['tp1_hit']:
+                        # بستن نصف پوزیشن در TP1 و انتقال SL به نقطه ورود (ریسک فری)
+                        half_notional = notional * 0.5
+                        pnl_half = ((tp1 - entry) / entry) * half_notional - (half_notional * FEE_RATE)
+                        balance += pnl_half
+                        active_pos['margin'] *= 0.5
+                        active_pos['sl'] = entry
+                        active_pos['tp1_hit'] = True
+
+                elif side == 'SHORT':
+                    if candle['high'] >= liq:
+                        exit_price = liq
+                        reason = 'LIQUIDATED'
+                    elif candle['high'] >= sl:
+                        exit_price = sl
+                        reason = 'SL'
+                    elif candle['low'] <= tp2:
+                        exit_price = tp2
+                        reason = 'TP2'
+                    elif candle['low'] <= tp1 and not active_pos['tp1_hit']:
+                        half_notional = notional * 0.5
+                        pnl_half = ((entry - tp1) / entry) * half_notional - (half_notional * FEE_RATE)
+                        balance += pnl_half
+                        active_pos['margin'] *= 0.5
+                        active_pos['sl'] = entry
+                        active_pos['tp1_hit'] = True
+
+                # بستن کامل پوزیشن در صورت برخورد با SL، TP2 یا لیکوئید
+                if exit_price is not None:
+                    rem_notional = active_pos['margin'] * LEVERAGE
+                    if reason == 'LIQUIDATED':
+                        pnl = -active_pos['margin']
+                        liquidations += 1
+                        losses += 1
+                    else:
+                        if side == 'LONG':
+                            raw_pnl = ((exit_price - entry) / entry) * rem_notional
+                        else:
+                            raw_pnl = ((entry - exit_price) / entry) * rem_notional
+                        pnl = raw_pnl - (rem_notional * FEE_RATE)
+
+                        if pnl > 0 or active_pos['tp1_hit']:
+                            wins += 1
+                        else:
+                            losses += 1
+
+                    balance += pnl
+                    total_trades += 1
+
+                    # محاسبه بیشترین افت سرمایه (Max Drawdown)
+                    if balance > peak_balance:
+                        peak_balance = balance
+                    dd = ((peak_balance - balance) / peak_balance) * 100
+                    if dd > max_drawdown:
+                        max_drawdown = dd
+
+                    active_pos = None
+
+                    if balance <= 5.0:
+                        print("حساب در بک‌تست به زیر ۵ دلار رسید! توقف شبیه‌سازی.")
+                        break
+
+            # 2. اگر پوزیشن باز نداریم، بررسی سیگنال جدید با تابع استراتژی اصلی
+            if active_pos is None and balance > 5.0:
+                window_df = df.iloc[i - LOOKBACK : i + 1]
+                signal = analyze_fibo_strategy(window_df)
+
+                if signal:
+                    # محاسبه حجم مارجین طوری که در صورت خوردن SL فقط 5% کل حساب ضرر شود
+                    sl_distance_pct = abs(signal['sl'] - signal['entry']) / signal['entry']
+                    if sl_distance_pct > 0:
+                        risk_amount = balance * RISK_PER_TRADE_PCT
+                        notional_size = risk_amount / sl_distance_pct
+                        margin_used = min(notional_size / LEVERAGE, balance * 0.30)  # حداکثر 30% کل حساب درگیر شود
+
+                        active_pos = {
+                            'side': signal['side'],
+                            'entry': signal['entry'],
+                            'sl': signal['sl'],
+                            'tp1': signal['tp1'],
+                            'tp2': signal['tp2'],
+                            'liq': signal['liq'],
+                            'margin': margin_used,
+                            'tp1_hit': False
+                        }
+
+    # چاپ گزارش نهایی بک‌تست 90 روزه
+    win_rate = (wins / total_trades * 100) if total_trades > 0 else 0
+    net_profit = balance - INITIAL_BALANCE
+    net_profit_pct = (net_profit / INITIAL_BALANCE) * 100
+
+    print("\n" + "=" * 50)
+    print(f"📊 نتیجه نهایی بک‌تست {DAYS_BACK} روزه (تایم‌فریم {TIMEFRAME} | اهرم {LEVERAGE}x)")
+    print("=" * 50)
+    print(f"💰 سرمایه اولیه:          ${INITIAL_BALANCE:.2f}")
+    print(f"💵 موجودی نهایی:          ${balance:.2f}")
+    print(f"📈 سود/ضرر خالص:          ${net_profit:+.2f} ({net_profit_pct:+.2f}%)")
+    print(f"🔢 تعداد کل معاملات:      {total_trades}")
+    print(f"✅ معاملات موفق (Win):    {wins}")
+    print(f"❌ معاملات ناموفق (Loss): {losses}")
+    print(f"💀 تعداد لیکوئید شدن:     {liquidations}")
+    print(f"🎯 نرخ برد (Win Rate):    {win_rate:.2f}%")
+    print(f"📉 بیشترین افت حساب (DD): {max_drawdown:.2f}%")
+    print("=" * 50)
+
+if __name__ == "__main__":
+    run_backtest()
