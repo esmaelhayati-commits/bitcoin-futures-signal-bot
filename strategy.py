@@ -17,27 +17,26 @@ def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=25
     فاصله لیکوئیدیشن در اهرم 25 حدود 3.6% است.
     حد ضرر حداکثر روی 1.4% (35% مارجین) یا پشت سطح فیبوناچی 0.786 تنظیم می‌شود تا هرگز لیکوئید نشود.
     """
-    liq_distance = (1 / leverage) * 0.90  # ~3.6% فاصله لیکوئید شدن (مارجین ایزوله)
-    max_sl_pct = 0.014  # حداکثر 1.4% فاصله تا استاپ‌لاس
+    liq_distance = (1 / leverage) * 0.90
+    max_sl_pct = 0.014
 
     if side == 'SHORT':
         approx_liq = entry_price * (1 + liq_distance)
-        raw_sl = swing_extreme * 1.002  # کمی بالاتر از سقف موج
+        raw_sl = swing_extreme * 1.002
         max_sl = entry_price * (1 + max_sl_pct)
-        stop_loss = min(raw_sl, max_sl)  # انتخاب ایمن‌ترین حد ضرر نزدیک‌تر
+        stop_loss = min(raw_sl, max_sl)
         risk = stop_loss - entry_price
-        take_profit_1 = entry_price - (risk * 1.5)  # ریسک به ریوارد 1 به 1.5
-        take_profit_2 = entry_price - (risk * 2.5)  # ریسک به ریوارد 1 به 2.5
-    else:  # LONG
+        take_profit_1 = entry_price - (risk * 1.5)
+        take_profit_2 = entry_price - (risk * 2.5)
+    else:
         approx_liq = entry_price * (1 - liq_distance)
-        raw_sl = swing_extreme * 0.998  # کمی پایین‌تر از کف موج
+        raw_sl = swing_extreme * 0.998
         max_sl = entry_price * (1 - max_sl_pct)
         stop_loss = max(raw_sl, max_sl)
         risk = entry_price - stop_loss
         take_profit_1 = entry_price + (risk * 1.5)
         take_profit_2 = entry_price + (risk * 2.5)
 
-    # محاسبه درصد ریسک روی مارجین با اهرم 25
     sl_pct = abs(stop_loss - entry_price) / entry_price * 100
     margin_risk_pct = round(sl_pct * leverage, 1)
 
@@ -60,7 +59,6 @@ def analyze_fibo_strategy(df):
     df['rsi'] = calculate_rsi(df['close'], 14)
     df['vol_ma'] = df['volume'].rolling(window=20).mean()
 
-    # بررسی کندل بسته شده قبلی (iloc[-2]) برای جلوگیری از سیگنال ناپایدار روی کندل باز
     curr = df.iloc[-2]
     prev = df.iloc[-3]
 
@@ -69,7 +67,6 @@ def analyze_fibo_strategy(df):
     lowest_price = recent_df['low'].min()
     diff = highest_price - lowest_price
 
-    # فیلتر نوسان: اگر دامنه نوسان کل موج کمتر از 1.2% باشد، مناسب اهرم 25 نیست
     if diff == 0 or (diff / lowest_price) < 0.012:
         return None
 
@@ -87,10 +84,6 @@ def analyze_fibo_strategy(df):
             '1.0': highest_price
         }
 
-        # شرط ورود شورت (ریزش):
-        # 1. قیمت به ناحیه طلایی فیبو (0.5 تا 0.618) پولبک زده باشد
-        # 2. کندل تایید نزولی بسته شود و زیر 0.618 یا 0.500 باشد
-        # 3. تاییدیه مومنتوم: RSI زیر 65 و رو به پایین باشد + حجم کندل ریزشی مناسب باشد
         touched_zone = (prev['high'] >= fib_levels['0.5']) or (curr['high'] >= fib_levels['0.5'])
         rejected_down = (curr['close'] < curr['open']) and (curr['close'] < fib_levels['0.618'])
         momentum_ok = (curr['rsi'] < 65) and (curr['rsi'] < prev['rsi']) and (curr['volume'] > curr['vol_ma'] * 0.8)
