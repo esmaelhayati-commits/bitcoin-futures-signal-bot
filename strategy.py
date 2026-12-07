@@ -7,9 +7,9 @@ import pandas as pd
 
 logger = logging.getLogger("ict_strategy")
 
-# --- تنظیمات نهایی و متعادل ---
-STRATEGY_VERSION = "9.5-Final-Balance"
-MIN_CANDLES = 100
+# --- تنظیمات استراتژی برای تایم‌فریم 4 ساعته ---
+STRATEGY_VERSION = "10.0-4H-Final"
+MIN_CANDLES = 100  # برای 4 ساعته، 100 کندل کافی است
 
 ATR_PERIOD = 14
 RR_RATIO = 1.5
@@ -24,6 +24,7 @@ SLIPPAGE_PCT_PER_SIDE = 0.0002
 ROUND_TRIP_COST_PCT = 2 * (FEE_PCT_PER_SIDE + SLIPPAGE_PCT_PER_SIDE)
 
 DEFAULT_MAX_STALE_CANDLES = 2
+TF_MINUTES = 240  # 4 ساعت = 240 دقیقه
 
 def _to_datetime(s: pd.Series) -> pd.Series:
     if pd.api.types.is_datetime64_any_dtype(s):
@@ -105,13 +106,13 @@ def hold(code: str, reason: str, **extra) -> dict:
 def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None, only_closed: bool = True, max_stale_candles=DEFAULT_MAX_STALE_CANDLES) -> dict:
     try:
         now_ts = _resolve_now(now)
-        d = validate_data(df_15m, 15)
+        d = validate_data(df_15m, TF_MINUTES)
         if only_closed:
-            d = drop_unclosed(d, 15, now_ts)
+            d = drop_unclosed(d, TF_MINUTES, now_ts)
         if len(d) < MIN_CANDLES:
             return hold("HOLD_INSUFFICIENT_DATA", "تعداد کندل کافی نیست", symbol=symbol)
         if max_stale_candles is not None:
-            if is_stale(d, 15, now_ts, max_stale_candles):
+            if is_stale(d, TF_MINUTES, now_ts, max_stale_candles):
                 return hold("HOLD_STALE_DATA", "داده بازار کهنه است", symbol=symbol)
 
         d['ema_fast'] = d['close'].ewm(span=EMA_FAST, adjust=False).mean()
@@ -141,7 +142,7 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
             "candle_time": last['timestamp'].isoformat(), "strategy_version": STRATEGY_VERSION, "risk_reward": RR_RATIO,
         }
 
-        # شرایط سیگنال
+        # شرایط سیگنال (همان منطق 15 دقیقه، اما در 4 ساعته)
         long_condition = (
             last['ema_fast'] > last['ema_slow'] and
             prev['rsi'] < 50 and last['rsi'] > 50 and
@@ -161,10 +162,10 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
             reward = RR_RATIO * (risk + cost) + cost
             tp = price + reward
             return {
-                **common, "signal": "LONG", "side": "LONG", "code": "SIGNAL_FINAL_LONG",
+                **common, "signal": "LONG", "side": "LONG", "code": "SIGNAL_4H_LONG",
                 "stop": sl, "stop_loss": sl, "target": tp, "take_profit": tp,
-                "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"LONG:FINAL:{round(price, 4)}",
-                "confidence": 80, "reason": "سیگنال نهایی: EMA + RSI + MACD",
+                "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"LONG:4H:{round(price, 4)}",
+                "confidence": 80, "reason": "سیگنال 4 ساعته: EMA + RSI + MACD",
             }
 
         if short_condition:
@@ -174,10 +175,10 @@ def analyze_market(df_15m, df_1h=None, df_4h=None, symbol: str = None, now=None,
             reward = RR_RATIO * (risk + cost) + cost
             tp = price - reward
             return {
-                **common, "signal": "SHORT", "side": "SHORT", "code": "SIGNAL_FINAL_SHORT",
+                **common, "signal": "SHORT", "side": "SHORT", "code": "SIGNAL_4H_SHORT",
                 "stop": sl, "stop_loss": sl, "target": tp, "take_profit": tp,
-                "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"SHORT:FINAL:{round(price, 4)}",
-                "confidence": 80, "reason": "سیگنال نهایی: EMA + RSI + MACD",
+                "risk_dist": risk, "cost_pct": ROUND_TRIP_COST_PCT, "zone_id": f"SHORT:4H:{round(price, 4)}",
+                "confidence": 80, "reason": "سیگنال 4 ساعته: EMA + RSI + MACD",
             }
 
         return hold("HOLD_WAIT", "در انتظار شرایط سیگنال", **common)
@@ -190,7 +191,7 @@ def generate_signal(df_15m, df_1h=None, df_4h=None, symbol=None, now=None, only_
     return analyze_market(df_15m, df_1h, df_4h, symbol, now=now, only_closed=only_closed, max_stale_candles=max_stale_candles)
 
 class SignalGuard:
-    def __init__(self, cooldown_minutes: int = 45, path: str = None):
+    def __init__(self, cooldown_minutes: int = 240, path: str = None):
         self.cooldown = pd.Timedelta(minutes=cooldown_minutes)
         self.path = path
         self.state = {}
