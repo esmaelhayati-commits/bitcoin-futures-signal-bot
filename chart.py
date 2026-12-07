@@ -13,7 +13,6 @@ def generate_signal_chart(df, symbol, signal_data, output_path="signal_chart.png
     fibs = signal_data['fib_levels']
     side = signal_data['side']
 
-    # تعریف خطوط افقی (فیبوناچی + نقاط معامله)
     hlines = [
         fibs['0.0'],
         fibs['0.382'],
@@ -27,21 +26,20 @@ def generate_signal_chart(df, symbol, signal_data, output_path="signal_chart.png
     ]
 
     colors = [
-        '#787b86',  # 0.0
-        '#ff9800',  # 0.382
-        '#4caf50',  # 0.5
-        '#009688',  # 0.618 (سطح طلایی)
-        '#2196f3',  # 0.786
-        '#787b86',  # 1.0
-        '#ffffff',  # Entry (سفید)
-        '#f44336',  # Stop Loss (قرمز)
-        '#00e676'   # Take Profit 1 (سبز روشن)
+        '#787b86',
+        '#ff9800',
+        '#4caf50',
+        '#009688',
+        '#2196f3',
+        '#787b86',
+        '#ffffff',
+        '#f44336',
+        '#00e676'
     ]
 
     linestyles = ['--', ':', ':', '-', ':', '--', '-', '-.', '-.']
     linewidths = [0.8, 0.8, 1.0, 1.2, 0.8, 0.8, 1.5, 1.3, 1.3]
 
-    # تنظیم استایل تیره (مشابه تریدینگ‌ویو)
     mc = mpf.make_marketcolors(up='#26a69a', down='#ef5350', inherit=True)
     style = mpf.make_mpf_style(
         base_mpf_style='nightclouds',
