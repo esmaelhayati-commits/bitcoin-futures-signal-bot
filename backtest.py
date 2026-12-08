@@ -1,4 +1,3 @@
-import sys
 import time
 import ccxt
 import pandas as pd
@@ -10,252 +9,127 @@ RISK_PER_TRADE_PCT = 0.02
 FEE_RATE = 0.0006
 DAYS_BACK = 90
 TIMEFRAME = '5m'
+TEST_SYMBOLS = ['BTC/USDT:USDT', 'ETH/USDT:USDT', 'SOL/USDT:USDT', 'XRP/USDT:USDT', 'DOGE/USDT:USDT']
 
-TEST_SYMBOLS = [
-    'BTC/USDT:USDT',
-    'ETH/USDT:USDT',
-    'SOL/USDT:USDT',
-    'XRP/USDT:USDT',
-    'DOGE/USDT:USDT'
-]
-
-def fetch_90_days_data(exchange, symbol, days=90):
+def fetch_data(exchange, symbol):
     now = exchange.milliseconds()
-    since = now - (days * 24 * 60 * 60 * 1000)
+    since = now - (DAYS_BACK * 24 * 60 * 60 * 1000)
     all_ohlcv = []
-
-    print(f"Downloading {days}d data for {symbol}...", flush=True)
+    print(f"Fetching {symbol}...", flush=True)
     while since < now:
-        try:
-            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, since=since, limit=1000)
-            if not ohlcv:
-                break
-            all_ohlcv.extend(ohlcv)
-            last_ts = ohlcv[-1][0]
-            if last_ts <= since:
-                break
-            since = last_ts + (5 * 60 * 1000)
-            time.sleep(0.1)
-        except Exception as e:
-            print(f"Error fetching {symbol}: {e}", flush=True)
+        ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, since=since, limit=1000)
+        if not ohlcv:
             break
-
+        all_ohlcv.extend(ohlcv)
+        if ohlcv[-1][0] <= since:
+            break
+        since = ohlcv[-1][0] + 300000
+        time.sleep(0.1)
     df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-    df.drop_duplicates(subset=['timestamp'], inplace=True)
-    df.reset_index(drop=True, inplace=True)
-    return df
-
-def fast_scan_signals(df):
-    n = len(df)
-    signals = [None] * n
-
-    delta = df['close'].diff()
-    gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
-    rs = gain / loss
-    rsi = (100 - (100 / (1 + rs))).to_numpy()
-    ema200 = df['close'].ewm(span=200, adjust=False).mean().to_numpy()
-    ema50 = df['close'].ewm(span=50, adjust=False).mean().to_numpy()
-    vol_ma = df['volume'].rolling(window=20).mean().to_numpy()
-
-    opens = df['open'].to_numpy()
-    highs = df['high'].to_numpy()
-    lows = df['low'].to_numpy()
-    closes = df['close'].to_numpy()
-    volumes = df['volume'].to_numpy()
-
-    for i in range(MIN_CANDLES, n):
-        curr_idx = i - 1
-        prev_idx = i - 2
-
-        win_highs = highs[i - LOOKBACK : i - 1]
-        win_lows = lows[i - LOOKBACK : i - 1]
-
-        highest_price = np.max(win_highs)
-        lowest_price = np.min(win_lows)
-        diff = highest_price - lowest_price
-
-        if diff == 0 or (diff / lowest_price) < 0.018:
-            continue
-
-        high_rel_idx = np.argmax(win_highs)
-        low_rel_idx = np.argmin(win_lows)
-
-        is_downtrend = (closes[curr_idx] < ema200[curr_idx]) and (ema50[curr_idx] < ema200[curr_idx])
-        is_uptrend = (closes[curr_idx] > ema200[curr_idx]) and (ema50[curr_idx] > ema200[curr_idx])
-
-        if (low_rel_idx > high_rel_idx) and is_downtrend:
-            fib_05 = lowest_price + diff * 0.500
-            fib_618 = lowest_price + diff * 0.618
-            fib_786 = lowest_price + diff * 0.786
-
-            touched = (highs[prev_idx] >= fib_05) or (highs[curr_idx] >= fib_05)
-            not_broken = closes[curr_idx] < fib_786
-            rejected = (closes[curr_idx] < opens[curr_idx]) and (closes[curr_idx] < fib_618)
-            mom = (35 < rsi[curr_idx] < 58) and (rsi[curr_idx] < rsi[prev_idx]) and (volumes[curr_idx] > vol_ma[curr_idx] * 1.1)
-
-            if touched and not_broken and rejected and mom:
-                window_df = df.iloc[i - MIN_CANDLES : i + 1]
-                signals[i] = analyze_fibo_strategy(window_df)
-
-        elif (high_rel_idx > low_rel_idx) and is_uptrend:
-            fib_05 = highest_price - diff * 0.500
-            fib_618 = highest_price - diff * 0.618
-            fib_786 = highest_price - diff * 0.786
-
-            touched = (lows[prev_idx] <= fib_05) or (lows[curr_idx] <= fib_05)
-            not_broken = closes[curr_idx] > fib_786
-            bounced = (closes[curr_idx] > opens[curr_idx]) and (closes[curr_idx] > fib_618)
-            mom = (42 < rsi[curr_idx] < 65) and (rsi[curr_idx] > rsi[prev_idx]) and (volumes[curr_idx] > vol_ma[curr_idx] * 1.1)
-
-            if touched and not_broken and bounced and mom:
-                window_df = df.iloc[i - MIN_CANDLES : i + 1]
-                signals[i] = analyze_fibo_strategy(window_df)
-
-    return signals
+    return df.drop_duplicates(subset=['timestamp']).reset_index(drop=True)
 
 def run_backtest():
-    print("Starting 90-day backtest on XT Futures...", flush=True)
-    exchange = ccxt.xt({
-        'enableRateLimit': True,
-        'options': {'defaultType': 'swap'}
-    })
+    print("START BACKTEST", flush=True)
+    exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
     exchange.load_markets()
 
     balance = INITIAL_BALANCE
-    peak_balance = INITIAL_BALANCE
-    max_drawdown = 0.0
-
-    total_trades = 0
-    wins = 0
-    losses = 0
-    liquidations = 0
+    peak = INITIAL_BALANCE
+    max_dd = 0.0
+    trades = wins = losses = liqs = 0
 
     for symbol in TEST_SYMBOLS:
-        df = fetch_90_days_data(exchange, symbol, DAYS_BACK)
+        df = fetch_data(exchange, symbol)
         if len(df) < MIN_CANDLES + 50:
-            print(f"Not enough data for {symbol}.", flush=True)
             continue
-
-        print(f"Processing {len(df)} candles for {symbol}...", flush=True)
-        precomputed_signals = fast_scan_signals(df)
 
         highs = df['high'].to_numpy()
         lows = df['low'].to_numpy()
-        active_pos = None
+        closes = df['close'].to_numpy()
+        opens = df['open'].to_numpy()
+        volumes = df['volume'].to_numpy()
 
+        delta = df['close'].diff()
+        gain = (delta.where(delta > 0, 0)).rolling(14).mean()
+        loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
+        rsi = (100 - (100 / (1 + (gain / loss)))).to_numpy()
+        ema200 = df['close'].ewm(span=200, adjust=False).mean().to_numpy()
+        ema50 = df['close'].ewm(span=50, adjust=False).mean().to_numpy()
+        vol_ma = df['volume'].rolling(20).mean().to_numpy()
+
+        pos = None
         for i in range(MIN_CANDLES, len(df)):
-            c_high = highs[i]
-            c_low = lows[i]
-
-            if active_pos is not None:
-                side = active_pos['side']
-                entry = active_pos['entry']
-                sl = active_pos['sl']
-                tp1 = active_pos['tp1']
-                tp2 = active_pos['tp2']
-                liq = active_pos['liq']
-                margin = active_pos['margin']
-                notional = margin * LEVERAGE
-
-                exit_price = None
+            if pos:
+                exit_p = None
                 reason = None
+                if pos['side'] == 'LONG':
+                    if lows[i] <= pos['liq']: exit_p, reason = pos['liq'], 'LIQ'
+                    elif lows[i] <= pos['sl']: exit_p, reason = pos['sl'], 'SL'
+                    elif highs[i] >= pos['tp2']: exit_p, reason = pos['tp2'], 'TP2'
+                    elif highs[i] >= pos['tp1'] and not pos['tp1_hit']:
+                        half_n = pos['margin'] * LEVERAGE * 0.5
+                        balance += ((pos['tp1'] - pos['entry']) / pos['entry']) * half_n - (half_n * FEE_RATE)
+                        pos['margin'] *= 0.5
+                        pos['sl'] = pos['entry']
+                        pos['tp1_hit'] = True
+                else:
+                    if highs[i] >= pos['liq']: exit_p, reason = pos['liq'], 'LIQ'
+                    elif highs[i] >= pos['sl']: exit_p, reason = pos['sl'], 'SL'
+                    elif lows[i] <= pos['tp2']: exit_p, reason = pos['tp2'], 'TP2'
+                    elif lows[i] <= pos['tp1'] and not pos['tp1_hit']:
+                        half_n = pos['margin'] * LEVERAGE * 0.5
+                        balance += ((pos['entry'] - pos['tp1']) / pos['entry']) * half_n - (half_n * FEE_RATE)
+                        pos['margin'] *= 0.5
+                        pos['sl'] = pos['entry']
+                        pos['tp1_hit'] = True
 
-                if side == 'LONG':
-                    if c_low <= liq:
-                        exit_price = liq
-                        reason = 'LIQUIDATED'
-                    elif c_low <= sl:
-                        exit_price = sl
-                        reason = 'SL'
-                    elif c_high >= tp2:
-                        exit_price = tp2
-                        reason = 'TP2'
-                    elif c_high >= tp1 and not active_pos['tp1_hit']:
-                        half_notional = notional * 0.5
-                        pnl_half = ((tp1 - entry) / entry) * half_notional - (half_notional * FEE_RATE)
-                        balance += pnl_half
-                        active_pos['margin'] *= 0.5
-                        active_pos['sl'] = entry
-                        active_pos['tp1_hit'] = True
-
-                elif side == 'SHORT':
-                    if c_high >= liq:
-                        exit_price = liq
-                        reason = 'LIQUIDATED'
-                    elif c_high >= sl:
-                        exit_price = sl
-                        reason = 'SL'
-                    elif c_low <= tp2:
-                        exit_price = tp2
-                        reason = 'TP2'
-                    elif c_low <= tp1 and not active_pos['tp1_hit']:
-                        half_notional = notional * 0.5
-                        pnl_half = ((entry - tp1) / entry) * half_notional - (half_notional * FEE_RATE)
-                        balance += pnl_half
-                        active_pos['margin'] *= 0.5
-                        active_pos['sl'] = entry
-                        active_pos['tp1_hit'] = True
-
-                if exit_price is not None:
-                    rem_notional = active_pos['margin'] * LEVERAGE
-                    if reason == 'LIQUIDATED':
-                        pnl = -active_pos['margin']
-                        liquidations += 1
+                if exit_p is not None:
+                    rem_n = pos['margin'] * LEVERAGE
+                    if reason == 'LIQ':
+                        pnl = -pos['margin']
+                        liqs += 1
                         losses += 1
                     else:
-                        if side == 'LONG':
-                            raw_pnl = ((exit_price - entry) / entry) * rem_notional
-                        else:
-                            raw_pnl = ((entry - exit_price) / entry) * rem_notional
-                        pnl = raw_pnl - (rem_notional * FEE_RATE)
-
-                        if pnl > 0 or active_pos['tp1_hit']:
-                            wins += 1
-                        else:
-                            losses += 1
-
+                        raw = ((exit_p - pos['entry']) / pos['entry']) * rem_n if pos['side'] == 'LONG' else ((pos['entry'] - exit_p) / pos['entry']) * rem_n
+                        pnl = raw - (rem_n * FEE_RATE)
+                        if pnl > 0 or pos['tp1_hit']: wins += 1
+                        else: losses += 1
                     balance += pnl
-                    total_trades += 1
+                    trades += 1
+                    peak = max(peak, balance)
+                    max_dd = max(max_dd, ((peak - balance) / peak) * 100)
+                    pos = None
+                    if balance <= 5.0: break
 
-                    if balance > peak_balance:
-                        peak_balance = balance
-                    dd = ((peak_balance - balance) / peak_balance) * 100
-                    if dd > max_drawdown:
-                        max_drawdown = dd
+            if not pos and balance > 5.0:
+                c, p = i - 1, i - 2
+                wh, wl = highs[i - LOOKBACK : i - 1], lows[i - LOOKBACK : i - 1]
+                hi, lo = np.max(wh), np.min(wl)
+                diff = hi - lo
+                if diff == 0 or (diff / lo) < 0.018: continue
+                h_idx, l_idx = np.argmax(wh), np.argmin(wl)
+                down = (closes[c] < ema200[c]) and (ema50[c] < ema200[c])
+                up = (closes[c] > ema200[c]) and (ema50[c] > ema200[c])
 
-                    active_pos = None
+                cond_s = (l_idx > h_idx) and down and ((highs[p] >= lo + diff*0.5) or (highs[c] >= lo + diff*0.5)) and (closes[c] < lo + diff*0.786) and (closes[c] < opens[c]) and (closes[c] < lo + diff*0.618) and (35 < rsi[c] < 58) and (rsi[c] < rsi[p]) and (volumes[c] > vol_ma[c]*1.1)
+                cond_l = (h_idx > l_idx) and up and ((lows[p] <= hi - diff*0.5) or (lows[c] <= hi - diff*0.5)) and (closes[c] > hi - diff*0.786) and (closes[c] > opens[c]) and (closes[c] > hi - diff*0.618) and (42 < rsi[c] < 65) and (rsi[c] > rsi[p]) and (volumes[c] > vol_ma[c]*1.1)
 
-                    if balance <= 5.0:
-                        print("Account dropped below $5. Stopping.", flush=True)
-                        break
+                if cond_s or cond_l:
+                    sig = analyze_fibo_strategy(df.iloc[i - MIN_CANDLES : i + 1])
+                    if sig:
+                        sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
+                        if sl_pct > 0:
+                            margin = min(((balance * RISK_PER_TRADE_PCT) / sl_pct) / LEVERAGE, balance * 0.30)
+                            pos = {'side': sig['side'], 'entry': sig['entry'], 'sl': sig['sl'], 'tp1': sig['tp1'], 'tp2': sig['tp2'], 'liq': sig['liq'], 'margin': margin, 'tp1_hit': False}
 
-            if active_pos is None and balance > 5.0:
-                signal = precomputed_signals[i]
-                if signal:
-                    sl_distance_pct = abs(signal['sl'] - signal['entry']) / signal['entry']
-                    if sl_distance_pct > 0:
-                        risk_amount = balance * RISK_PER_TRADE_PCT
-                        notional_size = risk_amount / sl_distance_pct
-                        margin_used = min(notional_size / LEVERAGE, balance * 0.30)
+    wr = (wins / trades * 100) if trades > 0 else 0
+    net = balance - INITIAL_BALANCE
+    print("\n" + "="*45, flush=True)
+    print(f"90-DAY RESULT | {TIMEFRAME} | {LEVERAGE}x", flush=True)
+    print(f"Initial: ${INITIAL_BALANCE:.2f} -> Final: ${balance:.2f}", flush=True)
+    print(f"Net PnL: ${net:+.2f} ({(net/INITIAL_BALANCE)*100:+.2f}%)", flush=True)
+    print(f"Trades: {trades} | Wins: {wins} | Losses: {losses} | Liq: {liqs}", flush=True)
+    print(f"Win Rate: {wr:.2f}% | Max DD: {max_dd:.2f}%", flush=True)
+    print("="*45, flush=True)
 
-                        active_pos = {
-                            'side': signal['side'],
-                            'entry': signal['entry'],
-                            'sl': signal['sl'],
-                            'tp1': signal['tp1'],
-                            'tp2': signal['tp2'],
-                            'liq': signal['liq'],
-                            'margin': margin_used,
-                            'tp1_hit': False
-                        }
-
-    win_rate = (wins / total_trades * 100) if total_trades > 0 else 0
-    net_profit = balance - INITIAL_BALANCE
-    net_profit_pct = (net_profit / INITIAL_BALANCE) * 100
-
-    print("\n" + "=" * 50, flush=True)
-    print(f"BACKTEST RESULT ({DAYS_BACK} DAYS | {TIMEFRAME} | {LEVERAGE}x)", flush=True)
-    print("=" * 50, flush=True)
-    print(f"Initial Balance:   ${INITIAL_BALANCE:.2f}", flush=True)
-    print(f"Final Balance:     ${balance:.2f}", flush=True)
+run_backtest()
