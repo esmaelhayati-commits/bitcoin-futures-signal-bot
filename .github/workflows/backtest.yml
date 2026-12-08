@@ -1,7 +1,7 @@
 name: Run 90-Day Backtest
 
 on:
-  workflow_dispatch: # فقط با کلیک دستی شما اجرا می‌شود
+  workflow_dispatch:
 
 jobs:
   backtest:
@@ -23,4 +23,4 @@ jobs:
 
       - name: Execute 90-Day Backtest
         run: |
-          python backtest.py
+          python -u backtest.py
