@@ -5,8 +5,8 @@ import numpy as np
 from strategy import analyze_fibo_strategy, LEVERAGE, LOOKBACK
 
 INITIAL_BALANCE = 100.0
-RISK_PER_TRADE_PCT = 0.05  # ریسک 5% از کل حساب در هر معامله (5 دلار از 100 دلار)
-FEE_RATE = 0.0006          # کارمزد مجموع ورود و خروج (Taker Fee)
+RISK_PER_TRADE_PCT = 0.02
+FEE_RATE = 0.0006
 DAYS_BACK = 90
 TIMEFRAME = '5m'
 
@@ -53,6 +53,8 @@ def fast_scan_signals(df):
     loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
     rs = gain / loss
     rsi = (100 - (100 / (1 + rs))).to_numpy()
+    ema200 = df['close'].ewm(span=200, adjust=False).mean().to_numpy()
+    ema50 = df['close'].ewm(span=50, adjust=False).mean().to_numpy()
     vol_ma = df['volume'].rolling(window=20).mean().to_numpy()
 
     opens = df['open'].to_numpy()
@@ -61,7 +63,7 @@ def fast_scan_signals(df):
     closes = df['close'].to_numpy()
     volumes = df['volume'].to_numpy()
 
-    for i in range(LOOKBACK, n):
+    for i in range(210, n):
         curr_idx = i - 1
         prev_idx = i - 2
 
@@ -72,34 +74,40 @@ def fast_scan_signals(df):
         lowest_price = np.min(win_lows)
         diff = highest_price - lowest_price
 
-        if diff == 0 or (diff / lowest_price) < 0.012:
+        if diff == 0 or (diff / lowest_price) < 0.018:
             continue
 
         high_rel_idx = np.argmax(win_highs)
         low_rel_idx = np.argmin(win_lows)
 
-        if low_rel_idx > high_rel_idx:
+        is_downtrend = (closes[curr_idx] < ema200[curr_idx]) and (ema50[curr_idx] < ema200[curr_idx])
+        if (low_rel_idx > high_rel_idx) and is_downtrend:
             fib_05 = lowest_price + diff * 0.500
             fib_618 = lowest_price + diff * 0.618
+            fib_786 = lowest_price + diff * 0.786
 
             touched = (highs[prev_idx] >= fib_05) or (highs[curr_idx] >= fib_05)
+            not_broken = closes[curr_idx] < fib_786
             rejected = (closes[curr_idx] < opens[curr_idx]) and (closes[curr_idx] < fib_618)
-            mom = (rsi[curr_idx] < 65) and (rsi[curr_idx] < rsi[prev_idx]) and (volumes[curr_idx] > vol_ma[curr_idx] * 0.8)
+            mom = (35 < rsi[curr_idx] < 58) and (rsi[curr_idx] < rsi[prev_idx]) and (volumes[curr_idx] > vol_ma[curr_idx] * 1.1)
 
-            if touched and rejected and mom:
-                window_df = df.iloc[i - LOOKBACK : i + 1]
+            if touched and not_broken and rejected and mom:
+                window_df = df.iloc[i - 210 : i + 1]
                 signals[i] = analyze_fibo_strategy(window_df)
 
-        elif high_rel_idx > low_rel_idx:
+        is_uptrend = (closes[curr_idx] > ema200[curr_idx]) and (ema50[curr_idx] > ema200[curr_idx])
+        if (high_rel_idx > low_rel_idx) and is_uptrend:
             fib_05 = highest_price - diff * 0.500
             fib_618 = highest_price - diff * 0.618
+            fib_786 = highest_price - diff * 0.786
 
             touched = (lows[prev_idx] <= fib_05) or (lows[curr_idx] <= fib_05)
+            not_broken = closes[curr_idx] > fib_786
             bounced = (closes[curr_idx] > opens[curr_idx]) and (closes[curr_idx] > fib_618)
-            mom = (rsi[curr_idx] > 35) and (rsi[curr_idx] > rsi[prev_idx]) and (volumes[curr_idx] > vol_ma[curr_idx] * 0.8)
+            mom = (42 < rsi[curr_idx] < 65) and (rsi[curr_idx] > rsi[prev_idx]) and (volumes[curr_idx] > vol_ma[curr_idx] * 1.1)
 
-            if touched and bounced and mom:
-                window_df = df.iloc[i - LOOKBACK : i + 1]
+            if touched and not_broken and bounced and mom:
+                window_df = df.iloc[i - 210 : i + 1]
                 signals[i] = analyze_fibo_strategy(window_df)
 
     return signals
@@ -122,7 +130,7 @@ def run_backtest():
 
     for symbol in TEST_SYMBOLS:
         df = fetch_90_days_data(exchange, symbol, DAYS_BACK)
-        if len(df) < LOOKBACK + 50:
+        if len(df) < 250:
             print(f"داده کافی برای {symbol} یافت نشد.", flush=True)
             continue
 
@@ -133,7 +141,7 @@ def run_backtest():
         lows = df['low'].to_numpy()
         active_pos = None
 
-        for i in range(LOOKBACK, len(df)):
+        for i in range(210, len(df)):
             c_high = highs[i]
             c_low = lows[i]
 
@@ -249,13 +257,3 @@ def run_backtest():
     print(f"💰 سرمایه اولیه:          ${INITIAL_BALANCE:.2f}", flush=True)
     print(f"💵 موجودی نهایی:          ${balance:.2f}", flush=True)
     print(f"📈 سود/ضرر خالص:          ${net_profit:+.2f} ({net_profit_pct:+.2f}%)", flush=True)
-    print(f"🔢 تعداد کل معاملات:      {total_trades}", flush=True)
-    print(f"✅ معاملات موفق (Win):    {wins}")
-    print(f"❌ معاملات ناموفق (Loss): {losses}", flush=True)
-    print(f"💀 تعداد لیکوئید شدن:     {liquidations}", flush=True)
-    print(f"🎯 نرخ برد (Win Rate):    {win_rate:.2f}%", flush=True)
-    print(f"📉 بیشترین افت حساب (DD): {max_drawdown:.2f}%", flush=True)
-    print("=" * 50, flush=True)
-
-if __name__ == "__main__":
-    run_backtest()
