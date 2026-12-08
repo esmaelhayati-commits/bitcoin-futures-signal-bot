@@ -12,13 +12,9 @@ def calculate_rsi(series, period=14):
     return 100 - (100 / (1 + rs))
 
 def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=25):
-    """
-    مدیریت بهینه ریسک و لیکوئیدیشن برای اهرم 25
-    حداقل فاصله SL روی 0.6% و حداکثر روی 1.5% تنظیم می‌شود تا اسپایک‌های 5 دقیقه استاپ را نزنند.
-    """
-    liq_distance = (1 / leverage) * 0.90  # ~3.6% فاصله لیکوئیدیشن
-    min_sl_pct = 0.006  # حداقل 0.6% فاصله برای جلوگیری از استاپ خوردن با شدو
-    max_sl_pct = 0.015  # حداکثر 1.5% فاصله برای جلوگیری از لیکوئیدیشن
+    liq_distance = (1 / leverage) * 0.90
+    min_sl_pct = 0.006
+    max_sl_pct = 0.015
 
     if side == 'SHORT':
         approx_liq = entry_price * (1 + liq_distance)
@@ -53,9 +49,6 @@ def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=25
     }
 
 def analyze_fibo_strategy(df):
-    """
-    استراتژی فیبوناچی هم‌جهت با روند اصلی (EMA 200) + تاییدیه مومنتوم و حجم
-    """
     if len(df) < 210:
         return None
 
@@ -73,14 +66,12 @@ def analyze_fibo_strategy(df):
     lowest_price = recent_df['low'].min()
     diff = highest_price - lowest_price
 
-    # فیلتر نوسان: موج باید حداقل 1.8% دامنه حرکتی داشته باشد تا کارمزدها را پوشش دهد
     if diff == 0 or (diff / lowest_price) < 0.018:
         return None
 
     high_idx = recent_df['high'].idxmax()
     low_idx = recent_df['low'].idxmin()
 
-    # سناریو 1: روند نزولی قوی (زیر EMA200 و EMA50) + پولبک به فیبوناچی برای پوزیشن SHORT
     is_downtrend = (curr['close'] < curr['ema200']) and (curr['ema50'] < curr['ema200'])
     if (low_idx > high_idx) and is_downtrend:
         fib_levels = {
@@ -106,7 +97,6 @@ def analyze_fibo_strategy(df):
                 **risk_data
             }
 
-    # سناریو 2: روند صعودی قوی (بالای EMA200 و EMA50) + اصلاح به فیبوناچی برای پوزیشن LONG
     is_uptrend = (curr['close'] > curr['ema200']) and (curr['ema50'] > curr['ema200'])
     if (high_idx > low_idx) and is_uptrend:
         fib_levels = {
