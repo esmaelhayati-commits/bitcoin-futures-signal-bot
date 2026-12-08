@@ -31,7 +31,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
-          python -c "import os, requests; t=os.getenv('TELEGRAM_BOT_TOKEN'); c=os.getenv('TELEGRAM_CHAT_ID'); print('Token len:', len(t) if t else 0, 'ChatID:', c); r=requests.post(f'https://telegram.org{t}/sendMessage', data={'chat_id': c, 'text': '✅ اتصال ربات دمو XT به تلگرام سالم است!'}); print(r.status_code, r.text)"
+          python -c "import os, requests; t=os.getenv('TELEGRAM_BOT_TOKEN'); c=os.getenv('TELEGRAM_CHAT_ID'); r=requests.post(f'https://telegram.org{t}/sendMessage', data={'chat_id': c, 'text': '✅ اتصال ربات دمو XT به تلگرام سالم است!'}); print(r.status_code, r.text)"
 
       - name: Run XT Futures Demo Bot
         env:
