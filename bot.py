@@ -4,244 +4,229 @@ import time
 import ccxt
 import pandas as pd
 import requests
-from strategy import analyze_fibo_strategy, LEVERAGE
+from strategy import analyze_fibo_strategy, LEVERAGE, MIN_CANDLES
 from chart import generate_signal_chart
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
-STATE_FILE = "live_trader_state.json"
+STATE_FILE = "signal_guard_state.json"
+DEMO_FILE = "live_trader_state.json"
+
+INITIAL_DEMO_BALANCE = 100.0
+RISK_PER_TRADE_PCT = 0.02
+FEE_RATE = 0.0006
+MAX_OPEN_POSITIONS = 3
 COOLDOWN_SECONDS = 3600
 TIMEFRAME = "5m"
 
-# تنظیمات مدیریت سرمایه دمو
-INITIAL_BALANCE = 100.0
-MARGIN_PER_TRADE_PCT = 0.10  # ورود با 10% سرمایه در هر معامله (مثلاً 10 دلار)
-MAX_OPEN_POSITIONS = 5       # حداکثر 5 معامله هم‌زمان
-TAKER_FEE = 0.0006           # کارمزد تقریبی صرافی XT (0.06%)
-
-def load_state():
-    if os.path.exists(STATE_FILE):
+def load_json(filepath, default_data):
+    if os.path.exists(filepath):
         try:
-            with open(STATE_FILE, "r") as f:
+            with open(filepath, "r") as f:
                 data = json.load(f)
-                if "balance" in data:
+                if data:
                     return data
         except Exception:
             pass
-    return {
-        "balance": INITIAL_BALANCE,
-        "initial_balance": INITIAL_BALANCE,
-        "open_positions": {},
-        "closed_trades": [],
-        "cooldowns": {}
-    }
+    return default_data
 
-def save_state(state):
-    with open(STATE_FILE, "w") as f:
-        json.dump(state, f, indent=2)
+def save_json(filepath, data):
+    with open(filepath, "w") as f:
+        json.dump(data, f, indent=2)
 
 def send_telegram_text(text):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print(f"[DEMO LOG]\n{text}\n")
+        print(f"[DEMO LOG]\n{text}\n", flush=True)
         return
     url = f"https://telegram.org{TELEGRAM_BOT_TOKEN}/sendMessage"
-    payload = {
-        "chat_id": TELEGRAM_CHAT_ID,
-        "text": text,
-        "parse_mode": "Markdown"
-    }
     try:
-        requests.post(url, data=payload, timeout=15)
+        requests.post(url, json={"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "Markdown"}, timeout=15)
     except Exception as e:
-        print(f"Telegram Text Error: {e}")
+        print(f"Telegram Text Error: {e}", flush=True)
 
 def send_telegram_photo(caption, chart_path):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
-        print(f"[DEMO PHOTO LOG]\n{caption}\n")
+        print(f"[DEMO PHOTO LOG]\n{caption}\n", flush=True)
         return
     url = f"https://telegram.org{TELEGRAM_BOT_TOKEN}/sendPhoto"
     with open(chart_path, "rb") as photo:
-        payload = {
-            "chat_id": TELEGRAM_CHAT_ID,
-            "caption": caption,
-            "parse_mode": "Markdown"
-        }
-        files = {"photo": photo}
         try:
-            requests.post(url, data=payload, files=files, timeout=15)
+            requests.post(url, data={"chat_id": TELEGRAM_CHAT_ID, "caption": caption, "parse_mode": "Markdown"}, files={"photo": photo}, timeout=15)
         except Exception as e:
-            print(f"Telegram Photo Error: {e}")
+            print(f"Telegram Photo Error: {e}", flush=True)
 
-def check_open_positions(exchange, state):
-    """بررسی پوزیشن‌های باز دمو و بستن خودکار روی TP1، TP2، SL یا لیکوئید"""
-    open_pos = state.get("open_positions", {})
-    if not open_pos:
+def manage_open_demo_positions(exchange, demo_state):
+    """بررسی پوزیشن‌های باز دمو و بستن خودکار روی تارگت‌ها یا حد ضرر"""
+    open_positions = demo_state.get("open_positions", [])
+    if not open_positions:
         return
 
-    symbols_to_remove = []
-
-    for symbol, pos in list(open_pos.items()):
+    remaining_positions = []
+    for pos in open_positions:
+        symbol = pos["symbol"]
+        clean_name = symbol.replace('/USDT:USDT', '').replace(':USDT', '')
         try:
-            # دریافت چند کندل اخیر برای بررسی برخورد قیمت به تارگت یا استاپ در 5 دقیقه گذشته
-            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=3)
+            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=5)
             if not ohlcv:
+                remaining_positions.append(pos)
                 continue
 
             recent_high = max(c[2] for c in ohlcv[-2:])
             recent_low = min(c[3] for c in ohlcv[-2:])
-            current_price = ohlcv[-1][4]
+            curr_price = ohlcv[-1][4]
 
-            side = pos['side']
-            entry = pos['entry']
-            sl = pos['sl']
-            tp1 = pos['tp1']
-            tp2 = pos['tp2']
-            liq = pos['liq']
-            margin = pos['remaining_margin']
-            clean_name = symbol.replace('/USDT:USDT', '').replace(':USDT', '')
+            side = pos["side"]
+            entry = pos["entry"]
+            sl = pos["sl"]
+            tp1 = pos["tp1"]
+            tp2 = pos["tp2"]
+            liq = pos["liq"]
+            margin = pos["margin"]
+            notional = margin * LEVERAGE
 
-            # 1. بررسی لیکوئید شدن (بدترین حالت)
-            is_liquidated = (side == "LONG" and recent_low <= liq) or (side == "SHORT" and recent_high >= liq)
-            if is_liquidated:
-                state["closed_trades"].append({
-                    "symbol": clean_name, "side": side, "result": "LIQUIDATED", "pnl": -margin
-                })
-                symbols_to_remove.append(symbol)
-                total_pnl_pct = ((state["balance"] - state["initial_balance"]) / state["initial_balance"]) * 100
+            exit_price = None
+            reason = None
+
+            if side == "LONG":
+                if recent_low <= liq:
+                    exit_price, reason = liq, "لیکوئید (LIQ) 💀"
+                elif recent_low <= sl:
+                    exit_price, reason = sl, "حد ضرر (SL) 🛑" if not pos["tp1_hit"] else "نقطه ورود (ریسک‌فری) 🛡"
+                elif recent_high >= tp2:
+                    exit_price, reason = tp2, "تارگت دوم (TP2) 🎯✅"
+                elif recent_high >= tp1 and not pos["tp1_hit"]:
+                    half_n = notional * 0.5
+                    pnl_half = ((tp1 - entry) / entry) * half_n - (half_n * FEE_RATE)
+                    demo_state["balance"] = round(demo_state["balance"] + pnl_half, 2)
+                    pos["margin"] = round(margin * 0.5, 4)
+                    pos["sl"] = entry
+                    pos["tp1_hit"] = True
+                    send_telegram_text(
+                        f"💰 **سیو سود تارگت اول (TP1) - حساب دمو**\n\n"
+                        f"💎 **ارز:** `{clean_name}/USDT` ({side})\n"
+                        f"✅ **سود ذخیره شده:** `+{pnl_half:.2f}$`\n"
+                        f"🛡 **وضعیت:** نصف پوزیشن بسته شد و حد ضرر به نقطه ورود (`{entry}`) منتقل شد.\n"
+                        f"💵 **موجودی فعلی دمو:** `{demo_state['balance']:.2f}$`"
+                    )
+
+            elif side == "SHORT":
+                if recent_high >= liq:
+                    exit_price, reason = liq, "لیکوئید (LIQ) 💀"
+                elif recent_high >= sl:
+                    exit_price, reason = sl, "حد ضرر (SL) 🛑" if not pos["tp1_hit"] else "نقطه ورود (ریسک‌فری) 🛡"
+                elif recent_low <= tp2:
+                    exit_price, reason = tp2, "تارگت دوم (TP2) 🎯✅"
+                elif recent_low <= tp1 and not pos["tp1_hit"]:
+                    half_n = notional * 0.5
+                    pnl_half = ((entry - tp1) / entry) * half_n - (half_n * FEE_RATE)
+                    demo_state["balance"] = round(demo_state["balance"] + pnl_half, 2)
+                    pos["margin"] = round(margin * 0.5, 4)
+                    pos["sl"] = entry
+                    pos["tp1_hit"] = True
+                    send_telegram_text(
+                        f"💰 **سیو سود تارگت اول (TP1) - حساب دمو**\n\n"
+                        f"💎 **ارز:** `{clean_name}/USDT` ({side})\n"
+                        f"✅ **سود ذخیره شده:** `+{pnl_half:.2f}$`\n"
+                        f"🛡 **وضعیت:** نصف پوزیشن بسته شد و حد ضرر به نقطه ورود (`{entry}`) منتقل شد.\n"
+                        f"💵 **موجودی فعلی دمو:** `{demo_state['balance']:.2f}$`"
+                    )
+
+            if exit_price is not None:
+                rem_n = pos["margin"] * LEVERAGE
+                if "لیکوئید" in reason:
+                    pnl = -pos["margin"]
+                else:
+                    raw_pnl = ((exit_price - entry) / entry) * rem_n if side == "LONG" else ((entry - exit_price) / entry) * rem_n
+                    pnl = raw_pnl - (rem_n * FEE_RATE)
+
+                demo_state["balance"] = round(demo_state["balance"] + pnl, 2)
+                demo_state["total_trades"] += 1
+                if pnl > 0 or pos["tp1_hit"]:
+                    demo_state["wins"] += 1
+                else:
+                    demo_state["losses"] += 1
+
+                win_rate = (demo_state["wins"] / demo_state["total_trades"]) * 100
                 send_telegram_text(
-                    f"💀 **پوزیشن دمو لیکوئید شد!**\n"
-                    f"💎 ارز: `{clean_name}/USDT` ({side})\n"
-                    f"💸 ضرر: `-{margin:.2f}$`\n"
-                    f"💰 موجودی فعلی دمو: `{state['balance']:.2f}$` ({total_pnl_pct:+.2f}%)"
+                    f"🔔 **بسته شدن پوزیشن دمو**\n\n"
+                    f"💎 **ارز:** `{clean_name}/USDT` ({side})\n"
+                    f"📌 **علت بسته شدن:** {reason}\n"
+                    f"💵 **سود/ضرر این بخش:** `{pnl:+.2f}$`\n"
+                    f"🏦 **موجودی کل دمو:** `{demo_state['balance']:.2f}$` (شروع: 100$)\n"
+                    f"📊 **آمار کل:** {demo_state['wins']} برد / {demo_state['losses']} باخت (وین‌ریت: {win_rate:.1f}%)"
                 )
-                continue
-
-            # 2. بررسی حد ضرر (SL)
-            hit_sl = (side == "LONG" and recent_low <= sl) or (side == "SHORT" and recent_high >= sl)
-            if hit_sl:
-                price_change_pct = ((sl - entry) / entry) if side == "LONG" else ((entry - sl) / entry)
-                raw_pnl = margin * LEVERAGE * price_change_pct
-                fee = margin * LEVERAGE * TAKER_FEE
-                net_pnl = raw_pnl - fee
-
-                state["balance"] += (margin + net_pnl)
-                state["closed_trades"].append({
-                    "symbol": clean_name, "side": side, "result": "SL" if not pos['tp1_hit'] else "BE", "pnl": round(net_pnl, 2)
-                })
-                symbols_to_remove.append(symbol)
-                total_pnl_pct = ((state["balance"] - state["initial_balance"]) / state["initial_balance"]) * 100
-                status_title = "🛑 **حد ضرر (SL) فعال شد**" if not pos['tp1_hit'] else "🛡️ **بسته شد روی نقطه ورود (ریسک‌فری)**"
-                send_telegram_text(
-                    f"{status_title}\n"
-                    f"💎 ارز: `{clean_name}/USDT` ({side})\n"
-                    f"📊 سود/ضرر این بخش: `{net_pnl:+.2f}$`\n"
-                    f"💰 موجودی جدید دمو: `{state['balance']:.2f}$` ({total_pnl_pct:+.2f}%)"
-                )
-                continue
-
-            # 3. بررسی تارگت اول (TP1) - بستن 50% حجم و ریسک‌فری کردن مابقی
-            hit_tp1 = (side == "LONG" and recent_high >= tp1) or (side == "SHORT" and recent_low <= tp1)
-            if hit_tp1 and not pos['tp1_hit']:
-                half_margin = margin * 0.5
-                price_change_pct = ((tp1 - entry) / entry) if side == "LONG" else ((entry - tp1) / entry)
-                raw_pnl = half_margin * LEVERAGE * price_change_pct
-                fee = half_margin * LEVERAGE * TAKER_FEE
-                net_pnl = raw_pnl - fee
-
-                state["balance"] += (half_margin + net_pnl)
-                pos['remaining_margin'] = margin - half_margin
-                pos['tp1_hit'] = True
-                pos['sl'] = entry  # انتقال حد ضرر به نقطه ورود (ریسک‌فری)
-
-                total_pnl_pct = ((state["balance"] - state["initial_balance"]) / state["initial_balance"]) * 100
-                send_telegram_text(
-                    f"🎯 **تارگت اول (TP1) خورد! (۵۰٪ سیو سود + ریسک‌فری)**\n"
-                    f"💎 ارز: `{clean_name}/USDT` ({side})\n"
-                    f"💵 سود محقق شده: `+{net_pnl:.2f}$`\n"
-                    f"🔒 حد ضرر به نقطه ورود (`{entry}`) منتقل شد.\n"
-                    f"💰 موجودی فعلی دمو: `{state['balance']:.2f}$` ({total_pnl_pct:+.2f}%)"
-                )
-
-            # 4. بررسی تارگت دوم (TP2) - بستن کامل پوزیشن
-            hit_tp2 = (side == "LONG" and recent_high >= tp2) or (side == "SHORT" and recent_low <= tp2)
-            if hit_tp2:
-                rem_margin = pos['remaining_margin']
-                price_change_pct = ((tp2 - entry) / entry) if side == "LONG" else ((entry - tp2) / entry)
-                raw_pnl = rem_margin * LEVERAGE * price_change_pct
-                fee = rem_margin * LEVERAGE * TAKER_FEE
-                net_pnl = raw_pnl - fee
-
-                state["balance"] += (rem_margin + net_pnl)
-                state["closed_trades"].append({
-                    "symbol": clean_name, "side": side, "result": "TP2", "pnl": round(net_pnl, 2)
-                })
-                symbols_to_remove.append(symbol)
-                total_pnl_pct = ((state["balance"] - state["initial_balance"]) / state["initial_balance"]) * 100
-                send_telegram_text(
-                    f"🚀 **تارگت دوم (TP2) کامل زده شد!**\n"
-                    f"💎 ارز: `{clean_name}/USDT` ({side})\n"
-                    f"💵 سود بخش دوم: `+{net_pnl:.2f}$`\n"
-                    f"💰 موجودی جدید دمو: `{state['balance']:.2f}$` ({total_pnl_pct:+.2f}%)"
-                )
+            else:
+                remaining_positions.append(pos)
 
             time.sleep(0.1)
-        except Exception:
-            continue
+        except Exception as e:
+            remaining_positions.append(pos)
 
-    for sym in symbols_to_remove:
-        del state["open_positions"][sym]
+    demo_state["open_positions"] = remaining_positions
 
-def run_demo_bot():
-    print("در حال اتصال به صرافی XT برای مدیریت معاملات دمو و اسکن بازار...")
-    exchange = ccxt.xt({
-        'enableRateLimit': True,
-        'options': {'defaultType': 'swap'}
-    })
-
-    state = load_state()
-
-    # گام اول: مدیریت و بستن پوزیشن‌های باز قبلی
-    check_open_positions(exchange, state)
-
-    # اگر ظرفیت پوزیشن‌های هم‌زمان پر است یا موجودی کم است، فعلاً پوزیشن جدید باز نکن
-    if len(state["open_positions"]) >= MAX_OPEN_POSITIONS or state["balance"] < 5.0:
-        save_state(state)
-        print(f"ظرفیت پوزیشن‌ها پر است ({len(state['open_positions'])}/{MAX_OPEN_POSITIONS}). موجودی: {state['balance']:.2f}$")
-        return
-
+def run_scanner():
+    print("Connecting to XT Futures...", flush=True)
+    exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
     markets = exchange.load_markets()
-    symbols = [
-        sym for sym, m in markets.items()
-        if m.get('swap') and m.get('quote') == 'USDT' and m.get('active')
-    ]
 
-    current_time = int(time.time())
-    cooldowns = state.get("cooldowns", {})
+    default_demo = {
+        "balance": INITIAL_DEMO_BALANCE,
+        "total_trades": 0,
+        "wins": 0,
+        "losses": 0,
+        "open_positions": []
+    }
+    demo_state = load_json(DEMO_FILE, default_demo)
+    guard_state = load_json(STATE_FILE, {})
 
-    for symbol in symbols:
-        if len(state["open_positions"]) >= MAX_OPEN_POSITIONS:
-            break
-        if symbol in state["open_positions"]:
-            continue
-        if current_time - cooldowns.get(symbol, 0) < COOLDOWN_SECONDS:
-            continue
+    # 1. ابتدا بررسی پوزیشن‌های دمو باز فعلی
+    manage_open_demo_positions(exchange, demo_state)
 
-        try:
-            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=120)
-            if not ohlcv or len(ohlcv) < 100:
+    # 2. اگر ظرفیت پوزیشن باز داریم، اسکن ارزهای پرحجم صرافی XT برای سیگنال جدید
+    if len(demo_state["open_positions"]) < MAX_OPEN_POSITIONS and demo_state["balance"] > 10.0:
+        tickers = exchange.fetch_tickers()
+        # فیلتر ارزهای فیوچرز با حجم 24 ساعته بالای 3 میلیون دلار برای سرعت و نقدشوندگی بالا
+        symbols = [
+            sym for sym, m in markets.items()
+            if m.get('swap') and m.get('quote') == 'USDT' and m.get('active')
+            and tickers.get(sym, {}).get('quoteVolume', 0) and tickers[sym]['quoteVolume'] > 3_000_000
+        ]
+
+        print(f"Scanning {len(symbols)} high-volume XT futures symbols...", flush=True)
+        current_time = int(time.time())
+        open_symbols = {p["symbol"] for p in demo_state["open_positions"]}
+
+        for symbol in symbols:
+            if len(demo_state["open_positions"]) >= MAX_OPEN_POSITIONS:
+                break
+            if symbol in open_symbols or (current_time - guard_state.get(symbol, 0) < COOLDOWN_SECONDS):
                 continue
 
-            df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-            signal = analyze_fibo_strategy(df)
-
-            if signal:
-                # محاسبه مارجین ورود (10% از موجودی فعلی)
-                trade_margin = round(state["balance"] * MARGIN_PER_TRADE_PCT, 2)
-                if trade_margin < 2.0:
+            try:
+                ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, limit=230)
+                if not ohlcv or len(ohlcv) < MIN_CANDLES:
                     continue
 
-                # کسر مارجین و کارمزد ورود از موجودی دمو
-                entry_fee = trade_margin * LEVERAGE * TAKER_FEE
-                state["balance"] -= (trade_margin + entry_fee)
+                df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                signal = analyze_fibo_strategy(df)
 
+                if signal:
+                    sl_pct = abs(signal['sl'] - signal['entry']) / signal['entry']
+                    if sl_pct > 0:
+                        risk_amount = demo_state["balance"] * RISK_PER_TRADE_PCT
+                        margin_used = round(min((risk_amount / sl_pct) / LEVERAGE, demo_state["balance"] * 0.30), 2)
+
+                        new_pos = {
+                            "symbol": symbol,
+                            "side": signal['side'],
+                            "entry": signal['entry'],
+                            "sl": signal['sl'],
+                            "tp1": signal['tp1'],
+                            "tp2": signal['tp2'],
+                            "liq": signal['liq'],
+                            "margin": margin_used,
+                            "tp1_hit": False,
+                            "opened_at": current_time
+                        }
+                        demo_state["open_positions"].append(new_pos)
