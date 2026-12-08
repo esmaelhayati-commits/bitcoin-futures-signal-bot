@@ -9,6 +9,7 @@ from chart import generate_signal_chart
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
+TG_BASE = "https://" + "api." + "telegram.org/bot"
 
 GUARD_FILE = "signal_guard_state.json"
 DEMO_FILE = "live_trader_state.json"
@@ -41,11 +42,11 @@ def send_tg(text, chart_path=None):
         return
     try:
         if chart_path and os.path.exists(chart_path):
-            url = f"https://telegram.org{TELEGRAM_BOT_TOKEN}/sendPhoto"
+            url = f"{TG_BASE}{TELEGRAM_BOT_TOKEN}/sendPhoto"
             with open(chart_path, "rb") as photo:
                 requests.post(url, data={"chat_id": TELEGRAM_CHAT_ID, "caption": text, "parse_mode": "Markdown"}, files={"photo": photo}, timeout=15)
         else:
-            url = f"https://telegram.org{TELEGRAM_BOT_TOKEN}/sendMessage"
+            url = f"{TG_BASE}{TELEGRAM_BOT_TOKEN}/sendMessage"
             requests.post(url, data={"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "Markdown"}, timeout=15)
     except Exception as e:
         print(f"TG Error: {e}", flush=True)
