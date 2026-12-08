@@ -5,8 +5,8 @@ import numpy as np
 from strategy import analyze_fibo_strategy, LEVERAGE, LOOKBACK
 
 INITIAL_BALANCE = 100.0
-RISK_PER_TRADE_PCT = 0.02
-FEE_RATE = 0.0006
+RISK_PER_TRADE_PCT = 0.02  # ریسک 2% از کل حساب در هر معامله (2 دلار از 100 دلار)
+FEE_RATE = 0.0006          # کارمزد مجموع ورود و خروج
 DAYS_BACK = 90
 TIMEFRAME = '5m'
 
@@ -234,7 +234,7 @@ def run_backtest():
                     if sl_distance_pct > 0:
                         risk_amount = balance * RISK_PER_TRADE_PCT
                         notional_size = risk_amount / sl_distance_pct
-                        margin_used = min(notional_size / LEVERAGE, balance * 0.30)
+                        margin_used = min(notional_size / LEVERAGE, balance * 0.25)
 
                         active_pos = {
                             'side': signal['side'],
@@ -255,5 +255,3 @@ def run_backtest():
     print(f"📊 نتیجه نهایی بک‌تست {DAYS_BACK} روزه (تایم‌فریم {TIMEFRAME} | اهرم {LEVERAGE}x)", flush=True)
     print("=" * 50, flush=True)
     print(f"💰 سرمایه اولیه:          ${INITIAL_BALANCE:.2f}", flush=True)
-    print(f"💵 موجودی نهایی:          ${balance:.2f}", flush=True)
-    print(f"📈 سود/ضرر خالص:          ${net_profit:+.2f} ({net_profit_pct:+.2f}%)", flush=True)
