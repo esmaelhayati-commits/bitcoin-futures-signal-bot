@@ -3,6 +3,7 @@ import numpy as np
 
 LEVERAGE = 25
 LOOKBACK = 120
+MIN_CANDLES = 210
 
 def calculate_rsi(series, period=14):
     delta = series.diff()
@@ -49,7 +50,7 @@ def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=25
     }
 
 def analyze_fibo_strategy(df):
-    if len(df) < 210:
+    if len(df) < MIN_CANDLES:
         return None
 
     df = df.copy()
@@ -72,6 +73,7 @@ def analyze_fibo_strategy(df):
     high_idx = recent_df['high'].idxmax()
     low_idx = recent_df['low'].idxmin()
 
+    # سناریو 1: روند نزولی قوی + پولبک به فیبوناچی (SHORT)
     is_downtrend = (curr['close'] < curr['ema200']) and (curr['ema50'] < curr['ema200'])
     if (low_idx > high_idx) and is_downtrend:
         fib_levels = {
@@ -97,6 +99,7 @@ def analyze_fibo_strategy(df):
                 **risk_data
             }
 
+    # سناریو 2: روند صعودی قوی + اصلاح به فیبوناچی (LONG)
     is_uptrend = (curr['close'] > curr['ema200']) and (curr['ema50'] > curr['ema200'])
     if (high_idx > low_idx) and is_uptrend:
         fib_levels = {
