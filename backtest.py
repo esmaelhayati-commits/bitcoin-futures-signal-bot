@@ -45,7 +45,6 @@ def fetch_90_days_data(exchange, symbol, days=90):
     return df
 
 def fast_scan_signals(df):
-    """محاسبه برداری (Vectorized) سیگنال‌ها با سرعت 50 برابر بیشتر"""
     n = len(df)
     signals = [None] * n
 
@@ -82,7 +81,6 @@ def fast_scan_signals(df):
         if low_rel_idx > high_rel_idx:
             fib_05 = lowest_price + diff * 0.500
             fib_618 = lowest_price + diff * 0.618
-            fib_786 = lowest_price + diff * 0.786
 
             touched = (highs[prev_idx] >= fib_05) or (highs[curr_idx] >= fib_05)
             rejected = (closes[curr_idx] < opens[curr_idx]) and (closes[curr_idx] < fib_618)
@@ -95,7 +93,6 @@ def fast_scan_signals(df):
         elif high_rel_idx > low_rel_idx:
             fib_05 = highest_price - diff * 0.500
             fib_618 = highest_price - diff * 0.618
-            fib_786 = highest_price - diff * 0.786
 
             touched = (lows[prev_idx] <= fib_05) or (lows[curr_idx] <= fib_05)
             bounced = (closes[curr_idx] > opens[curr_idx]) and (closes[curr_idx] > fib_618)
@@ -253,7 +250,12 @@ def run_backtest():
     print(f"💵 موجودی نهایی:          ${balance:.2f}", flush=True)
     print(f"📈 سود/ضرر خالص:          ${net_profit:+.2f} ({net_profit_pct:+.2f}%)", flush=True)
     print(f"🔢 تعداد کل معاملات:      {total_trades}", flush=True)
-    print(f"✅ معاملات موفق (Win):    {wins}", flush=True)
+    print(f"✅ معاملات موفق (Win):    {wins}")
     print(f"❌ معاملات ناموفق (Loss): {losses}", flush=True)
     print(f"💀 تعداد لیکوئید شدن:     {liquidations}", flush=True)
     print(f"🎯 نرخ برد (Win Rate):    {win_rate:.2f}%", flush=True)
+    print(f"📉 بیشترین افت حساب (DD): {max_drawdown:.2f}%", flush=True)
+    print("=" * 50, flush=True)
+
+if __name__ == "__main__":
+    run_backtest()
