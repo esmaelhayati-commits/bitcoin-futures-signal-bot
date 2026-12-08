@@ -2,11 +2,11 @@ import time
 import ccxt
 import pandas as pd
 import numpy as np
-from strategy import analyze_fibo_strategy, LEVERAGE, LOOKBACK
+from strategy import analyze_fibo_strategy, LEVERAGE, LOOKBACK, MIN_CANDLES
 
 INITIAL_BALANCE = 100.0
-RISK_PER_TRADE_PCT = 0.02  # ریسک 2% از کل حساب در هر معامله (2 دلار از 100 دلار)
-FEE_RATE = 0.0006          # کارمزد مجموع ورود و خروج
+RISK_PER_TRADE_PCT = 0.02  # ریسک 2% از کل حساب در هر معامله
+FEE_RATE = 0.0006          # کارمزد مجموع ورود و خروج (Taker Fee)
 DAYS_BACK = 90
 TIMEFRAME = '5m'
 
@@ -63,7 +63,7 @@ def fast_scan_signals(df):
     closes = df['close'].to_numpy()
     volumes = df['volume'].to_numpy()
 
-    for i in range(210, n):
+    for i in range(MIN_CANDLES, n):
         curr_idx = i - 1
         prev_idx = i - 2
 
@@ -81,6 +81,8 @@ def fast_scan_signals(df):
         low_rel_idx = np.argmin(win_lows)
 
         is_downtrend = (closes[curr_idx] < ema200[curr_idx]) and (ema50[curr_idx] < ema200[curr_idx])
+        is_uptrend = (closes[curr_idx] > ema200[curr_idx]) and (ema50[curr_idx] > ema200[curr_idx])
+
         if (low_rel_idx > high_rel_idx) and is_downtrend:
             fib_05 = lowest_price + diff * 0.500
             fib_618 = lowest_price + diff * 0.618
@@ -92,11 +94,10 @@ def fast_scan_signals(df):
             mom = (35 < rsi[curr_idx] < 58) and (rsi[curr_idx] < rsi[prev_idx]) and (volumes[curr_idx] > vol_ma[curr_idx] * 1.1)
 
             if touched and not_broken and rejected and mom:
-                window_df = df.iloc[i - 210 : i + 1]
+                window_df = df.iloc[i - MIN_CANDLES : i + 1]
                 signals[i] = analyze_fibo_strategy(window_df)
 
-        is_uptrend = (closes[curr_idx] > ema200[curr_idx]) and (ema50[curr_idx] > ema200[curr_idx])
-        if (high_rel_idx > low_rel_idx) and is_uptrend:
+        elif (high_rel_idx > low_rel_idx) and is_uptrend:
             fib_05 = highest_price - diff * 0.500
             fib_618 = highest_price - diff * 0.618
             fib_786 = highest_price - diff * 0.786
@@ -107,7 +108,7 @@ def fast_scan_signals(df):
             mom = (42 < rsi[curr_idx] < 65) and (rsi[curr_idx] > rsi[prev_idx]) and (volumes[curr_idx] > vol_ma[curr_idx] * 1.1)
 
             if touched and not_broken and bounced and mom:
-                window_df = df.iloc[i - 210 : i + 1]
+                window_df = df.iloc[i - MIN_CANDLES : i + 1]
                 signals[i] = analyze_fibo_strategy(window_df)
 
     return signals
@@ -130,7 +131,7 @@ def run_backtest():
 
     for symbol in TEST_SYMBOLS:
         df = fetch_90_days_data(exchange, symbol, DAYS_BACK)
-        if len(df) < 250:
+        if len(df) < MIN_CANDLES + 50:
             print(f"داده کافی برای {symbol} یافت نشد.", flush=True)
             continue
 
@@ -141,7 +142,7 @@ def run_backtest():
         lows = df['low'].to_numpy()
         active_pos = None
 
-        for i in range(210, len(df)):
+        for i in range(MIN_CANDLES, len(df)):
             c_high = highs[i]
             c_low = lows[i]
 
@@ -234,7 +235,7 @@ def run_backtest():
                     if sl_distance_pct > 0:
                         risk_amount = balance * RISK_PER_TRADE_PCT
                         notional_size = risk_amount / sl_distance_pct
-                        margin_used = min(notional_size / LEVERAGE, balance * 0.25)
+                        margin_used = min(notional_size / LEVERAGE, balance * 0.30)
 
                         active_pos = {
                             'side': signal['side'],
@@ -254,4 +255,3 @@ def run_backtest():
     print("\n" + "=" * 50, flush=True)
     print(f"📊 نتیجه نهایی بک‌تست {DAYS_BACK} روزه (تایم‌فریم {TIMEFRAME} | اهرم {LEVERAGE}x)", flush=True)
     print("=" * 50, flush=True)
-    print(f"💰 سرمایه اولیه:          ${INITIAL_BALANCE:.2f}", flush=True)
