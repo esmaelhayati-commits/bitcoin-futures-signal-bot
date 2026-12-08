@@ -1,3 +1,4 @@
+import sys
 import time
 import ccxt
 import pandas as pd
@@ -5,8 +6,8 @@ import numpy as np
 from strategy import analyze_fibo_strategy, LEVERAGE, LOOKBACK, MIN_CANDLES
 
 INITIAL_BALANCE = 100.0
-RISK_PER_TRADE_PCT = 0.02  # ریسک 2% از کل حساب در هر معامله
-FEE_RATE = 0.0006          # کارمزد مجموع ورود و خروج (Taker Fee)
+RISK_PER_TRADE_PCT = 0.02
+FEE_RATE = 0.0006
 DAYS_BACK = 90
 TIMEFRAME = '5m'
 
@@ -23,7 +24,7 @@ def fetch_90_days_data(exchange, symbol, days=90):
     since = now - (days * 24 * 60 * 60 * 1000)
     all_ohlcv = []
 
-    print(f"در حال دانلود داده‌های {days} روز اخیر برای {symbol}...", flush=True)
+    print(f"Downloading {days}d data for {symbol}...", flush=True)
     while since < now:
         try:
             ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, since=since, limit=1000)
@@ -36,7 +37,7 @@ def fetch_90_days_data(exchange, symbol, days=90):
             since = last_ts + (5 * 60 * 1000)
             time.sleep(0.1)
         except Exception as e:
-            print(f"خطا در دریافت داده {symbol}: {e}", flush=True)
+            print(f"Error fetching {symbol}: {e}", flush=True)
             break
 
     df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
@@ -114,6 +115,7 @@ def fast_scan_signals(df):
     return signals
 
 def run_backtest():
+    print("Starting 90-day backtest on XT Futures...", flush=True)
     exchange = ccxt.xt({
         'enableRateLimit': True,
         'options': {'defaultType': 'swap'}
@@ -132,10 +134,10 @@ def run_backtest():
     for symbol in TEST_SYMBOLS:
         df = fetch_90_days_data(exchange, symbol, DAYS_BACK)
         if len(df) < MIN_CANDLES + 50:
-            print(f"داده کافی برای {symbol} یافت نشد.", flush=True)
+            print(f"Not enough data for {symbol}.", flush=True)
             continue
 
-        print(f"در حال پردازش سریع {len(df)} کندل برای {symbol}...", flush=True)
+        print(f"Processing {len(df)} candles for {symbol}...", flush=True)
         precomputed_signals = fast_scan_signals(df)
 
         highs = df['high'].to_numpy()
@@ -225,7 +227,7 @@ def run_backtest():
                     active_pos = None
 
                     if balance <= 5.0:
-                        print("حساب در بک‌تست به زیر ۵ دلار رسید! توقف شبیه‌سازی.", flush=True)
+                        print("Account dropped below $5. Stopping.", flush=True)
                         break
 
             if active_pos is None and balance > 5.0:
@@ -253,5 +255,7 @@ def run_backtest():
     net_profit_pct = (net_profit / INITIAL_BALANCE) * 100
 
     print("\n" + "=" * 50, flush=True)
-    print(f"📊 نتیجه نهایی بک‌تست {DAYS_BACK} روزه (تایم‌فریم {TIMEFRAME} | اهرم {LEVERAGE}x)", flush=True)
+    print(f"BACKTEST RESULT ({DAYS_BACK} DAYS | {TIMEFRAME} | {LEVERAGE}x)", flush=True)
     print("=" * 50, flush=True)
+    print(f"Initial Balance:   ${INITIAL_BALANCE:.2f}", flush=True)
+    print(f"Final Balance:     ${balance:.2f}", flush=True)
