@@ -19,19 +19,20 @@ RISK_PER_TRADE_PCT = 0.02
 MAX_OPEN_POSITIONS = 3
 FEE_RATE = 0.0006
 COOLDOWN_SECONDS = 3600
-HEARTBEAT_SECONDS = 3600  # ارسال پیام سلامت هر 1 ساعت (3600 ثانیه)
+HEARTBEAT_SECONDS = 3600
 TIMEFRAME = "5m"
 
 def load_json(filepath, default_data):
+    result = default_data.copy()
     if os.path.exists(filepath):
         try:
             with open(filepath, "r") as f:
                 data = json.load(f)
-                if isinstance(data, dict) and data:
-                    return data
+                if isinstance(data, dict):
+                    result.update(data)
         except Exception:
             pass
-    return default_data
+    return result
 
 def save_json(filepath, data):
     with open(filepath, "w") as f:
@@ -101,15 +102,15 @@ def update_demo_positions(exchange, demo):
                 rem_n = p["margin"] * LEVERAGE
                 if "LIQUIDATED" in reason:
                     pnl = -p["margin"]
-                    demo["losses"] += 1
+                    demo["losses"] = demo.get("losses", 0) + 1
                 else:
                     raw = ((exit_p - entry) / entry) * rem_n if side == "LONG" else ((entry - exit_p) / entry) * rem_n
                     pnl = raw - (rem_n * FEE_RATE)
-                    if pnl > 0 or p.get("tp1_hit", False): demo["wins"] += 1
-                    else: demo["losses"] += 1
+                    if pnl > 0 or p.get("tp1_hit", False): demo["wins"] = demo.get("wins", 0) + 1
+                    else: demo["losses"] = demo.get("losses", 0) + 1
 
                 demo["balance"] = round(demo["balance"] + pnl, 4)
-                demo["total_trades"] += 1
+                demo["total_trades"] = demo.get("total_trades", 0) + 1
                 tot_pnl = demo["balance"] - INITIAL_BALANCE
                 wr = (demo["wins"] / demo["total_trades"] * 100) if demo["total_trades"] > 0 else 0
                 send_tg(f"🔔 **پوزیشن دمو بسته شد ({reason})**\n💎 `{name}/USDT` ({side})\n📍 ورود: `{entry}` | خروج: `{exit_p}`\n💵 سود/ضرر: `${pnl:+.2f}`\n🏦 موجودی: `${demo['balance']:.2f}` (`{tot_pnl:+.2f}$`)\n📊 ترید: {demo['total_trades']} | وین‌ریت: {wr:.1f}%")
@@ -126,7 +127,14 @@ def run_bot():
     print("START XT DEMO BOT", flush=True)
     exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
     guard = load_json(GUARD_FILE, {})
-    demo = load_json(DEMO_FILE, {"initial_balance": INITIAL_BALANCE, "balance": INITIAL_BALANCE, "total_trades": 0, "wins": 0, "losses": 0, "open_positions": []})
+    demo = load_json(DEMO_FILE, {
+        "initial_balance": INITIAL_BALANCE,
+        "balance": INITIAL_BALANCE,
+        "total_trades": 0,
+        "wins": 0,
+        "losses": 0,
+        "open_positions": []
+    })
 
     now = int(time.time())
     demo = update_demo_positions(exchange, demo)
@@ -177,7 +185,6 @@ def run_bot():
             except Exception:
                 continue
 
-    # بررسی و ارسال پیام سلامت ساعتی به تلگرام
     last_hb = guard.get("_last_heartbeat", 0)
     if now - last_hb >= HEARTBEAT_SECONDS:
         tot_pnl = demo["balance"] - INITIAL_BALANCE
@@ -186,7 +193,7 @@ def run_bot():
             f"✅ اتصال به گیت‌هاب، صرافی XT و تلگرام سالم است.\n"
             f"🏦 **موجودی دمو:** `${demo['balance']:.2f}` (`{tot_pnl:+.2f}$`)\n"
             f"📂 **پوزیشن‌های باز:** `{len(demo['open_positions'])}` از `{MAX_OPEN_POSITIONS}`\n"
-            f"📊 **کل تریدها:** `{demo['total_trades']}` (برد: {demo['wins']} | باخت: {demo['losses']})"
+            f"📊 **کل تریدها:** `{demo.get('total_trades', 0)}` (برد: {demo.get('wins', 0)} | باخت: {demo.get('losses', 0)})"
         )
         send_tg(hb_msg)
         guard["_last_heartbeat"] = now
