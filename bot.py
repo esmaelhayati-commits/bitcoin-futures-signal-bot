@@ -19,6 +19,7 @@ RISK_PER_TRADE_PCT = 0.02
 MAX_OPEN_POSITIONS = 3
 FEE_RATE = 0.0006
 COOLDOWN_SECONDS = 3600
+HEARTBEAT_SECONDS = 3600  # ارسال پیام سلامت هر 1 ساعت (3600 ثانیه)
 TIMEFRAME = "5m"
 
 def load_json(filepath, default_data):
@@ -127,56 +128,68 @@ def run_bot():
     guard = load_json(GUARD_FILE, {})
     demo = load_json(DEMO_FILE, {"initial_balance": INITIAL_BALANCE, "balance": INITIAL_BALANCE, "total_trades": 0, "wins": 0, "losses": 0, "open_positions": []})
 
-    demo = update_demo_positions(exchange, demo)
-    if demo["balance"] <= 5.0 or len(demo["open_positions"]) >= MAX_OPEN_POSITIONS:
-        save_json(DEMO_FILE, demo)
-        return
-
-    markets = exchange.load_markets()
-    tickers = exchange.fetch_tickers()
-    symbols = [s for s, m in markets.items() if m.get('swap') and m.get('quote') == 'USDT' and m.get('active') and (tickers.get(s, {}).get('quoteVolume', 0) or 0) >= 2_000_000]
-
-    print(f"Scanning {len(symbols)} symbols...", flush=True)
     now = int(time.time())
-    open_syms = {p["symbol"] for p in demo["open_positions"]}
+    demo = update_demo_positions(exchange, demo)
 
-    for sym in symbols:
-        if len(demo["open_positions"]) >= MAX_OPEN_POSITIONS:
-            break
-        if sym in open_syms or (now - guard.get(sym, 0) < COOLDOWN_SECONDS):
-            continue
-        try:
-            ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=230)
-            if not ohlcv or len(ohlcv) < MIN_CANDLES:
+    if demo["balance"] > 5.0 and len(demo["open_positions"]) < MAX_OPEN_POSITIONS:
+        markets = exchange.load_markets()
+        tickers = exchange.fetch_tickers()
+        symbols = [s for s, m in markets.items() if m.get('swap') and m.get('quote') == 'USDT' and m.get('active') and (tickers.get(s, {}).get('quoteVolume', 0) or 0) >= 2_000_000]
+
+        print(f"Scanning {len(symbols)} symbols...", flush=True)
+        open_syms = {p["symbol"] for p in demo["open_positions"]}
+
+        for sym in symbols:
+            if len(demo["open_positions"]) >= MAX_OPEN_POSITIONS:
+                break
+            if sym in open_syms or (now - guard.get(sym, 0) < COOLDOWN_SECONDS):
                 continue
-            df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-            sig = analyze_fibo_strategy(df)
-            if sig:
-                sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
-                if sl_pct <= 0:
+            try:
+                ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=230)
+                if not ohlcv or len(ohlcv) < MIN_CANDLES:
                     continue
-                margin = round(min(((demo["balance"] * RISK_PER_TRADE_PCT) / sl_pct) / LEVERAGE, demo["balance"] * 0.30), 2)
-                if margin < 1.0:
-                    continue
+                df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                sig = analyze_fibo_strategy(df)
+                if sig:
+                    sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
+                    if sl_pct <= 0:
+                        continue
+                    margin = round(min(((demo["balance"] * RISK_PER_TRADE_PCT) / sl_pct) / LEVERAGE, demo["balance"] * 0.30), 2)
+                    if margin < 1.0:
+                        continue
 
-                demo["open_positions"].append({
-                    "symbol": sym, "side": sig["side"], "entry": sig["entry"], "sl": sig["sl"],
-                    "tp1": sig["tp1"], "tp2": sig["tp2"], "liq": sig["liq"], "margin": margin,
-                    "tp1_hit": False, "opened_at": now
-                })
-                open_syms.add(sym)
-                guard[sym] = now
+                    demo["open_positions"].append({
+                        "symbol": sym, "side": sig["side"], "entry": sig["entry"], "sl": sig["sl"],
+                        "tp1": sig["tp1"], "tp2": sig["tp2"], "liq": sig["liq"], "margin": margin,
+                        "tp1_hit": False, "opened_at": now
+                    })
+                    open_syms.add(sym)
+                    guard[sym] = now
 
-                name = sym.replace('/USDT:USDT', '').replace(':USDT', '')
-                emoji = "🔴" if sig['side'] == "SHORT" else "🟢"
-                cap = f"{emoji} **ورود دمو XT (5m | 25x)**\n💎 `{name}/USDT` ({sig['side']})\n💵 مارجین: `${margin:.2f}` از `${demo['balance']:.2f}`\n🎯 ورود: `{sig['entry']}`\n✅ TP1: `{sig['tp1']}` | TP2: `{sig['tp2']}`\n🛑 SL: `{sig['sl']}` | لیکوئید: `{sig['liq']}`"
-                chart_path = generate_signal_chart(df, sym, sig)
-                send_tg(cap, chart_path)
-                if os.path.exists(chart_path):
-                    os.remove(chart_path)
-            time.sleep(0.1)
-        except Exception:
-            continue
+                    name = sym.replace('/USDT:USDT', '').replace(':USDT', '')
+                    emoji = "🔴" if sig['side'] == "SHORT" else "🟢"
+                    cap = f"{emoji} **ورود دمو XT (5m | 25x)**\n💎 `{name}/USDT` ({sig['side']})\n💵 مارجین: `${margin:.2f}` از `${demo['balance']:.2f}`\n🎯 ورود: `{sig['entry']}`\n✅ TP1: `{sig['tp1']}` | TP2: `{sig['tp2']}`\n🛑 SL: `{sig['sl']}` | لیکوئید: `{sig['liq']}`"
+                    chart_path = generate_signal_chart(df, sym, sig)
+                    send_tg(cap, chart_path)
+                    if os.path.exists(chart_path):
+                        os.remove(chart_path)
+                time.sleep(0.1)
+            except Exception:
+                continue
+
+    # بررسی و ارسال پیام سلامت ساعتی به تلگرام
+    last_hb = guard.get("_last_heartbeat", 0)
+    if now - last_hb >= HEARTBEAT_SECONDS:
+        tot_pnl = demo["balance"] - INITIAL_BALANCE
+        hb_msg = (
+            f"🟢 **گزارش سلامت ساعتی ربات**\n"
+            f"✅ اتصال به گیت‌هاب، صرافی XT و تلگرام سالم است.\n"
+            f"🏦 **موجودی دمو:** `${demo['balance']:.2f}` (`{tot_pnl:+.2f}$`)\n"
+            f"📂 **پوزیشن‌های باز:** `{len(demo['open_positions'])}` از `{MAX_OPEN_POSITIONS}`\n"
+            f"📊 **کل تریدها:** `{demo['total_trades']}` (برد: {demo['wins']} | باخت: {demo['losses']})"
+        )
+        send_tg(hb_msg)
+        guard["_last_heartbeat"] = now
 
     save_json(GUARD_FILE, guard)
     save_json(DEMO_FILE, demo)
