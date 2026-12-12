@@ -4,7 +4,7 @@
   "total_trades": 0,
   "wins": 0,
   "losses": 0,
-  "open_positions": {},
+  "open_positions": [],
   "closed_trades": [],
   "cooldowns": {}
 }
