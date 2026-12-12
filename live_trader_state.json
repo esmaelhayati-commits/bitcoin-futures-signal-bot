@@ -4,7 +4,44 @@
   "total_trades": 0,
   "wins": 0,
   "losses": 0,
-  "open_positions": [],
+  "open_positions": [
+    {
+      "symbol": "XRP/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.7806,
+      "sl": 0.773775,
+      "tp1": 0.792885,
+      "tp2": 0.801075,
+      "liq": 0.752498,
+      "margin": 9.15,
+      "tp1_hit": false,
+      "opened_at": 1797071461
+    },
+    {
+      "symbol": "SUI/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.5829,
+      "sl": 0.577682,
+      "tp1": 0.592293,
+      "tp2": 0.598554,
+      "liq": 0.561916,
+      "margin": 8.94,
+      "tp1_hit": false,
+      "opened_at": 1797071461
+    },
+    {
+      "symbol": "POWR/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.03831,
+      "sl": 0.037735,
+      "tp1": 0.039344,
+      "tp2": 0.040034,
+      "liq": 0.036931,
+      "margin": 5.33,
+      "tp1_hit": false,
+      "opened_at": 1797071461
+    }
+  ],
   "closed_trades": [],
   "cooldowns": {}
 }
