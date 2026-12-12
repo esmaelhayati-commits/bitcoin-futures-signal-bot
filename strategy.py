@@ -67,7 +67,6 @@ def analyze_fibo_strategy(df):
     lowest_price = recent_df['low'].min()
     diff = highest_price - lowest_price
 
-    # کاهش حداقل نوسان به 1 درصد برای تایم‌فریم 5 دقیقه
     if diff == 0 or (diff / lowest_price) < 0.010:
         return None
 
@@ -86,10 +85,8 @@ def analyze_fibo_strategy(df):
             '1.0': highest_price
         }
 
-        # قیمت وارد ناحیه اصلاحی 0.382 شده باشد
         touched_zone = (prev['high'] >= fib_levels['0.382']) or (curr['high'] >= fib_levels['0.382'])
         not_broken_786 = curr['close'] < fib_levels['0.786']
-        # کندل تایید نزولی و بسته شدن زیر تراز 0.5
         rejected_down = (curr['close'] < curr['open']) and (curr['close'] < fib_levels['0.5'])
         momentum_ok = (30 < curr['rsi'] < 62) and (curr['rsi'] < prev['rsi']) and (curr['volume'] > curr['vol_ma'] * 0.85)
 
@@ -129,4 +126,3 @@ def analyze_fibo_strategy(df):
             }
 
     return None
-
