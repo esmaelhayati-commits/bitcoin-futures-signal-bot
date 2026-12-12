@@ -10,6 +10,7 @@ from chart import generate_signal_chart
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 TG_BASE = "https://" + "api." + "telegram.org/bot"
+
 GUARD_FILE = "signal_guard_state.json"
 DEMO_FILE = "live_trader_state.json"
 
