@@ -2,7 +2,7 @@ import pandas as pd
 import numpy as np
 
 LEVERAGE = 15
-LOOKBACK = 72
+LOOKBACK = 40
 MIN_CANDLES = 210
 
 def calculate_rsi(series, period=14):
@@ -19,7 +19,7 @@ def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=15
 
     if side == 'SHORT':
         approx_liq = entry_price * (1 + liq_distance)
-        raw_sl = swing_extreme * 1.002
+        raw_sl = swing_extreme * 1.003
         sl_dist = (raw_sl - entry_price) / entry_price
         sl_dist = max(min_sl_pct, min(sl_dist, max_sl_pct))
         stop_loss = entry_price * (1 + sl_dist)
@@ -29,7 +29,7 @@ def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=15
         take_profit_2 = entry_price - (risk * 3.0)
     else:
         approx_liq = entry_price * (1 - liq_distance)
-        raw_sl = swing_extreme * 0.998
+        raw_sl = swing_extreme * 0.997
         sl_dist = (entry_price - raw_sl) / entry_price
         sl_dist = max(min_sl_pct, min(sl_dist, max_sl_pct))
         stop_loss = entry_price * (1 - sl_dist)
@@ -49,33 +49,42 @@ def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=15
         'margin_risk_pct': margin_risk_pct
     }
 
-def analyze_fibo_strategy(df):
+def analyze_fibo_strategy(df, df_4h=None):
     if len(df) < MIN_CANDLES:
+        return None
+
+    # بررسی روند تایم‌فریم 4 ساعته (فیلتر مدل C)
+    htf_trend = None
+    if df_4h is not None and len(df_4h) >= 55:
+        df_4h = df_4h.copy()
+        df_4h['ema50'] = df_4h['close'].ewm(span=50, adjust=False).mean()
+        last_4h = df_4h.iloc[-2]
+        htf_trend = 'UP' if last_4h['close'] > last_4h['ema50'] else 'DOWN'
+    else:
         return None
 
     df = df.copy()
     df['rsi'] = calculate_rsi(df['close'], 14)
-    df['ema200'] = df['close'].ewm(span=200, adjust=False).mean()
-    df['ema50'] = df['close'].ewm(span=50, adjust=False).mean()
-    df['vol_ma'] = df['volume'].rolling(window=20).mean()
+    ema12 = df['close'].ewm(span=12, adjust=False).mean()
+    ema26 = df['close'].ewm(span=26, adjust=False).mean()
+    df['macd'] = ema12 - ema26
+    df['bull_ob'] = df['low'].rolling(40).min()
+    df['bear_ob'] = df['high'].rolling(40).max()
 
     curr = df.iloc[-2]
-    prev = df.iloc[-3]
+    win = df.iloc[-LOOKBACK:-2]
 
-    recent_df = df.iloc[-LOOKBACK:-1]
-    highest_price = recent_df['high'].max()
-    lowest_price = recent_df['low'].min()
+    highest_price = win['high'].max()
+    lowest_price = win['low'].min()
     diff = highest_price - lowest_price
 
-    if diff == 0 or (diff / lowest_price) < 0.030:
+    if diff == 0 or (diff / lowest_price) < 0.018:
         return None
 
-    high_idx = recent_df['high'].idxmax()
-    low_idx = recent_df['low'].idxmin()
+    div_tol = 0.990
 
-    # سناریو 1: روند نزولی + پولبک به فیبوناچی (SHORT)
-    is_downtrend = (curr['close'] < curr['ema200']) and (curr['ema50'] < curr['ema200'])
-    if (low_idx > high_idx) and is_downtrend:
+    # سناریو 1: روند نزولی 4h + ناحیه عرضه اسمارت مانی + واگرایی منفی RSI و MACD (SHORT)
+    if htf_trend == 'DOWN':
         fib_levels = {
             '0.0': lowest_price,
             '0.382': lowest_price + diff * 0.382,
@@ -85,13 +94,19 @@ def analyze_fibo_strategy(df):
             '1.0': highest_price
         }
 
-        touched_zone = (prev['high'] >= fib_levels['0.5']) or (curr['high'] >= fib_levels['0.5'])
-        not_broken_786 = curr['close'] < fib_levels['0.786']
-        rejected_down = (curr['close'] < curr['open']) and (curr['close'] < fib_levels['0.618'])
-        momentum_ok = (35 < curr['rsi'] < 60) and (curr['rsi'] < prev['rsi']) and (curr['volume'] > curr['vol_ma'])
+        in_supply_zone = (curr['high'] >= fib_levels['0.5']) and (curr['high'] >= curr['bear_ob'] * 0.988)
+        p_idx = win['high'].idxmax()
+        p_candle = df.loc[p_idx]
 
-        if touched_zone and not_broken_786 and rejected_down and momentum_ok:
-            risk_data = calculate_risk_and_liquidation(curr['close'], 'SHORT', fib_levels['0.786'], LEVERAGE)
+        bear_div = (
+            (curr['high'] >= p_candle['high'] * div_tol) and
+            (curr['rsi'] < p_candle['rsi']) and
+            (curr['macd'] < p_candle['macd']) and
+            (curr['close'] < curr['open'])
+        )
+
+        if in_supply_zone and bear_div:
+            risk_data = calculate_risk_and_liquidation(curr['close'], 'SHORT', highest_price, LEVERAGE)
             return {
                 'side': 'SHORT',
                 'entry': round(curr['close'], 6),
@@ -99,9 +114,8 @@ def analyze_fibo_strategy(df):
                 **risk_data
             }
 
-    # سناریو 2: روند صعودی + اصلاح به فیبوناچی (LONG)
-    is_uptrend = (curr['close'] > curr['ema200']) and (curr['ema50'] > curr['ema200'])
-    if (high_idx > low_idx) and is_uptrend:
+    # سناریو 2: روند صعودی 4h + ناحیه تقاضای اسمارت مانی + واگرایی مثبت RSI و MACD (LONG)
+    if htf_trend == 'UP':
         fib_levels = {
             '0.0': highest_price,
             '0.382': highest_price - diff * 0.382,
@@ -111,13 +125,19 @@ def analyze_fibo_strategy(df):
             '1.0': lowest_price
         }
 
-        touched_zone = (prev['low'] <= fib_levels['0.5']) or (curr['low'] <= fib_levels['0.5'])
-        not_broken_786 = curr['close'] > fib_levels['0.786']
-        bounced_up = (curr['close'] > curr['open']) and (curr['close'] > fib_levels['0.618'])
-        momentum_ok = (40 < curr['rsi'] < 65) and (curr['rsi'] > prev['rsi']) and (curr['volume'] > curr['vol_ma'])
+        in_demand_zone = (curr['low'] <= fib_levels['0.5']) and (curr['low'] <= curr['bull_ob'] * 1.012)
+        t_idx = win['low'].idxmin()
+        t_candle = df.loc[t_idx]
 
-        if touched_zone and not_broken_786 and bounced_up and momentum_ok:
-            risk_data = calculate_risk_and_liquidation(curr['close'], 'LONG', fib_levels['0.786'], LEVERAGE)
+        bull_div = (
+            (curr['low'] <= t_candle['low'] * (2 - div_tol)) and
+            (curr['rsi'] > t_candle['rsi']) and
+            (curr['macd'] > t_candle['macd']) and
+            (curr['close'] > curr['open'])
+        )
+
+        if in_demand_zone and bull_div:
+            risk_data = calculate_risk_and_liquidation(curr['close'], 'LONG', lowest_price, LEVERAGE)
             return {
                 'side': 'LONG',
                 'entry': round(curr['close'], 6),
