@@ -38,6 +38,10 @@ def save_json(filepath, data):
     with open(filepath, "w") as f:
         json.dump(data, f, indent=2)
 
+def get_free_balance(demo):
+    locked_margin = sum(p.get("margin", 0) for p in demo.get("open_positions", []))
+    return round(max(0.0, demo["balance"] - locked_margin), 2)
+
 def send_tg(text, chart_path=None):
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         print(f"[TG]\n{text}\n", flush=True)
@@ -79,34 +83,52 @@ def update_demo_positions(exchange, demo):
                 elif lo <= sl: exit_p, reason = sl, "STOP LOSS 🛑"
                 elif hi >= tp2: exit_p, reason = tp2, "TAKE PROFIT 2 🎯🎯"
                 elif hi >= tp1 and not p.get("tp1_hit", False):
-                    half_n = margin * LEVERAGE * 0.5
-                    pnl_h = ((tp1 - entry) / entry) * half_n - (half_n * FEE_RATE)
+                    half_notional = (margin * 0.5) * LEVERAGE
+                    close_fee = half_notional * FEE_RATE
+                    pnl_h = ((tp1 - entry) / entry) * half_notional - close_fee
                     demo["balance"] = round(demo["balance"] + pnl_h, 4)
                     p["margin"] = round(margin * 0.5, 4)
                     p["sl"] = entry
                     p["tp1_hit"] = True
-                    send_tg(f"✅ **TP1 تاچ شد (دمو)**\n💎 `{name}/USDT` (LONG)\n💰 سود سیو شده: `${pnl_h:+.2f}` | ریسک‌فری شد.\n💵 موجودی: `${demo['balance']:.2f}`")
+                    free_bal = get_free_balance(demo)
+                    send_tg(
+                        f"✅ **TP1 تاچ شد (دمو)**\n"
+                        f"💎 `{name}/USDT` (LONG)\n"
+                        f"💰 سود خالص سیو شده: `${pnl_h:+.2f}` (کارمزد: `-${close_fee:.3f}`)\n"
+                        f"🛡 پوزیشن ریسک‌فری شد.\n"
+                        f"🏦 موجودی کل: `${demo['balance']:.2f}` | مانده آزاد: `${free_bal:.2f}`"
+                    )
             else:
                 if hi >= liq: exit_p, reason = liq, "LIQUIDATED 💀"
                 elif hi >= sl: exit_p, reason = sl, "STOP LOSS 🛑"
                 elif lo <= tp2: exit_p, reason = tp2, "TAKE PROFIT 2 🎯🎯"
                 elif lo <= tp1 and not p.get("tp1_hit", False):
-                    half_n = margin * LEVERAGE * 0.5
-                    pnl_h = ((entry - tp1) / entry) * half_n - (half_n * FEE_RATE)
+                    half_notional = (margin * 0.5) * LEVERAGE
+                    close_fee = half_notional * FEE_RATE
+                    pnl_h = ((entry - tp1) / entry) * half_notional - close_fee
                     demo["balance"] = round(demo["balance"] + pnl_h, 4)
                     p["margin"] = round(margin * 0.5, 4)
                     p["sl"] = entry
                     p["tp1_hit"] = True
-                    send_tg(f"✅ **TP1 تاچ شد (دمو)**\n💎 `{name}/USDT` (SHORT)\n💰 سود سیو شده: `${pnl_h:+.2f}` | ریسک‌فری شد.\n💵 موجودی: `${demo['balance']:.2f}`")
+                    free_bal = get_free_balance(demo)
+                    send_tg(
+                        f"✅ **TP1 تاچ شد (دمو)**\n"
+                        f"💎 `{name}/USDT` (SHORT)\n"
+                        f"💰 سود خالص سیو شده: `${pnl_h:+.2f}` (کارمزد: `-${close_fee:.3f}`)\n"
+                        f"🛡 پوزیشن ریسک‌فری شد.\n"
+                        f"🏦 موجودی کل: `${demo['balance']:.2f}` | مانده آزاد: `${free_bal:.2f}`"
+                    )
 
             if exit_p is not None:
-                rem_n = p["margin"] * LEVERAGE
+                rem_notional = p["margin"] * LEVERAGE
                 if "LIQUIDATED" in reason:
                     pnl = -p["margin"]
+                    close_fee = 0.0
                     demo["losses"] = demo.get("losses", 0) + 1
                 else:
-                    raw = ((exit_p - entry) / entry) * rem_n if side == "LONG" else ((entry - exit_p) / entry) * rem_n
-                    pnl = raw - (rem_n * FEE_RATE)
+                    close_fee = rem_notional * FEE_RATE
+                    raw = ((exit_p - entry) / entry) * rem_notional if side == "LONG" else ((entry - exit_p) / entry) * rem_notional
+                    pnl = raw - close_fee
                     if pnl > 0 or p.get("tp1_hit", False): demo["wins"] = demo.get("wins", 0) + 1
                     else: demo["losses"] = demo.get("losses", 0) + 1
 
@@ -114,7 +136,20 @@ def update_demo_positions(exchange, demo):
                 demo["total_trades"] = demo.get("total_trades", 0) + 1
                 tot_pnl = demo["balance"] - INITIAL_BALANCE
                 wr = (demo["wins"] / demo["total_trades"] * 100) if demo["total_trades"] > 0 else 0
-                send_tg(f"🔔 **پوزیشن دمو بسته شد ({reason})**\n💎 `{name}/USDT` ({side})\n📍 ورود: `{entry}` | خروج: `{exit_p}`\n💵 سود/ضرر: `${pnl:+.2f}`\n🏦 موجودی: `${demo['balance']:.2f}` (`{tot_pnl:+.2f}$`)\n📊 ترید: {demo['total_trades']} | وین‌ریت: {wr:.1f}%")
+                
+                # محاسبه مانده آزاد پس از آزاد شدن مارجین این پوزیشن
+                locked_others = sum(op.get("margin", 0) for op in remaining)
+                free_bal = round(max(0.0, demo["balance"] - locked_others), 2)
+
+                send_tg(
+                    f"🔔 **پوزیشن دمو بسته شد ({reason})**\n"
+                    f"💎 `{name}/USDT` ({side})\n"
+                    f"📍 ورود: `{entry}` | خروج: `{exit_p}`\n"
+                    f"💵 سود/ضرر خالص: `${pnl:+.2f}` (کارمزد خروج: `-${close_fee:.3f}`)\n"
+                    f"🏦 موجودی کل: `${demo['balance']:.2f}` (`{tot_pnl:+.2f}$`)\n"
+                    f"💳 مانده آزاد: `${free_bal:.2f}`\n"
+                    f"📊 ترید: {demo['total_trades']} | وین‌ریت: {wr:.1f}%"
+                )
             else:
                 remaining.append(p)
             time.sleep(0.1)
@@ -145,7 +180,9 @@ def run_bot():
     demo = update_demo_positions(exchange, demo)
     signals_found = 0
 
-    if demo["balance"] > 5.0 and len(demo["open_positions"]) < MAX_OPEN_POSITIONS:
+    free_balance = get_free_balance(demo)
+
+    if free_balance > 5.0 and len(demo["open_positions"]) < MAX_OPEN_POSITIONS:
         markets = exchange.load_markets()
         tickers = exchange.fetch_tickers()
         symbols = [s for s, m in markets.items() if m.get('swap') and m.get('quote') == 'USDT' and m.get('active') and (tickers.get(s, {}).get('quoteVolume', 0) or 0) >= 2_000_000]
@@ -168,45 +205,23 @@ def run_bot():
                     sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
                     if sl_pct <= 0:
                         continue
-                    margin = round(min(((demo["balance"] * RISK_PER_TRADE_PCT) / sl_pct) / LEVERAGE, demo["balance"] * 0.30), 2)
+                    
+                    current_free = get_free_balance(demo)
+                    margin = round(min(((demo["balance"] * RISK_PER_TRADE_PCT) / sl_pct) / LEVERAGE, current_free * 0.30), 2)
                     if margin < 1.0:
                         continue
 
+                    # محاسبه و کسر کارمزد باز کردن معامله
+                    notional_value = margin * LEVERAGE
+                    open_fee = round(notional_value * FEE_RATE, 4)
+                    if current_free < (margin + open_fee):
+                        continue
+
+                    demo["balance"] = round(demo["balance"] - open_fee, 4)
                     demo["open_positions"].append({
                         "symbol": sym, "side": sig["side"], "entry": sig["entry"], "sl": sig["sl"],
                         "tp1": sig["tp1"], "tp2": sig["tp2"], "liq": sig["liq"], "margin": margin,
-                        "tp1_hit": False, "opened_at": now
+                        "open_fee": open_fee, "tp1_hit": False, "opened_at": now
                     })
                     open_syms.add(sym)
                     guard[sym] = now
-                    signals_found += 1
-
-                    name = sym.replace('/USDT:USDT', '').replace(':USDT', '')
-                    emoji = "🔴" if sig['side'] == "SHORT" else "🟢"
-                    cap = f"{emoji} **ورود دمو XT (5m | 25x)**\n💎 `{name}/USDT` ({sig['side']})\n💵 مارجین: `${margin:.2f}` از `${demo['balance']:.2f}`\n🎯 ورود: `{sig['entry']}`\n✅ TP1: `{sig['tp1']}` | TP2: `{sig['tp2']}`\n🛑 SL: `{sig['sl']}` | لیکوئید: `{sig['liq']}`"
-                    
-                    chart_file = f"chart_{name}.png"
-                    try:
-                        generate_signal_chart(df, sym, sig, chart_file)
-                    except Exception as ce:
-                        print(f"Chart Error: {ce}", flush=True)
-                        chart_file = None
-
-                    send_tg(cap, chart_path=chart_file)
-                    if chart_file and os.path.exists(chart_file):
-                        os.remove(chart_file)
-
-                time.sleep(0.05)
-            except Exception as e:
-                print(f"Error scanning {sym}: {e}", flush=True)
-
-    if signals_found == 0 and (now - guard.get("_last_heartbeat", 0) >= HEARTBEAT_SECONDS):
-        guard["_last_heartbeat"] = now
-        send_tg(f"💓 **گزارش وضعیت ربات**\n✅ اسکن انجام شد | پوزیشن‌های باز: {len(demo['open_positions'])}/{MAX_OPEN_POSITIONS}\n💵 موجودی فعلی: `${demo['balance']:.2f}`")
-
-    save_json(GUARD_FILE, guard)
-    save_json(DEMO_FILE, demo)
-    print("DONE", flush=True)
-
-if __name__ == "__main__":
-    run_bot()
