@@ -1,8 +1,8 @@
 import pandas as pd
 import numpy as np
 
-LEVERAGE = 25
-LOOKBACK = 120
+LEVERAGE = 15
+LOOKBACK = 72
 MIN_CANDLES = 210
 
 def calculate_rsi(series, period=14):
@@ -12,10 +12,10 @@ def calculate_rsi(series, period=14):
     rs = gain / loss
     return 100 - (100 / (1 + rs))
 
-def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=25):
+def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=15):
     liq_distance = (1 / leverage) * 0.90
-    min_sl_pct = 0.006
-    max_sl_pct = 0.015
+    min_sl_pct = 0.010
+    max_sl_pct = 0.025
 
     if side == 'SHORT':
         approx_liq = entry_price * (1 + liq_distance)
@@ -67,7 +67,7 @@ def analyze_fibo_strategy(df):
     lowest_price = recent_df['low'].min()
     diff = highest_price - lowest_price
 
-    if diff == 0 or (diff / lowest_price) < 0.010:
+    if diff == 0 or (diff / lowest_price) < 0.030:
         return None
 
     high_idx = recent_df['high'].idxmax()
@@ -85,10 +85,10 @@ def analyze_fibo_strategy(df):
             '1.0': highest_price
         }
 
-        touched_zone = (prev['high'] >= fib_levels['0.382']) or (curr['high'] >= fib_levels['0.382'])
+        touched_zone = (prev['high'] >= fib_levels['0.5']) or (curr['high'] >= fib_levels['0.5'])
         not_broken_786 = curr['close'] < fib_levels['0.786']
-        rejected_down = (curr['close'] < curr['open']) and (curr['close'] < fib_levels['0.5'])
-        momentum_ok = (30 < curr['rsi'] < 62) and (curr['rsi'] < prev['rsi']) and (curr['volume'] > curr['vol_ma'] * 0.85)
+        rejected_down = (curr['close'] < curr['open']) and (curr['close'] < fib_levels['0.618'])
+        momentum_ok = (35 < curr['rsi'] < 60) and (curr['rsi'] < prev['rsi']) and (curr['volume'] > curr['vol_ma'])
 
         if touched_zone and not_broken_786 and rejected_down and momentum_ok:
             risk_data = calculate_risk_and_liquidation(curr['close'], 'SHORT', fib_levels['0.786'], LEVERAGE)
@@ -111,10 +111,10 @@ def analyze_fibo_strategy(df):
             '1.0': lowest_price
         }
 
-        touched_zone = (prev['low'] <= fib_levels['0.382']) or (curr['low'] <= fib_levels['0.382'])
+        touched_zone = (prev['low'] <= fib_levels['0.5']) or (curr['low'] <= fib_levels['0.5'])
         not_broken_786 = curr['close'] > fib_levels['0.786']
-        bounced_up = (curr['close'] > curr['open']) and (curr['close'] > fib_levels['0.5'])
-        momentum_ok = (38 < curr['rsi'] < 70) and (curr['rsi'] > prev['rsi']) and (curr['volume'] > curr['vol_ma'] * 0.85)
+        bounced_up = (curr['close'] > curr['open']) and (curr['close'] > fib_levels['0.618'])
+        momentum_ok = (40 < curr['rsi'] < 65) and (curr['rsi'] > prev['rsi']) and (curr['volume'] > curr['vol_ma'])
 
         if touched_zone and not_broken_786 and bounced_up and momentum_ok:
             risk_data = calculate_risk_and_liquidation(curr['close'], 'LONG', fib_levels['0.786'], LEVERAGE)
