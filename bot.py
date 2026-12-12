@@ -158,3 +158,112 @@ def update_demo_positions(exchange, demo):
 
     demo["open_positions"] = remaining
     return demo
+def run_bot():
+    print("START XT DEMO BOT (1H)", flush=True)
+    exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
+    guard = load_json(GUARD_FILE, {})
+    demo = load_json(DEMO_FILE, {
+        "initial_balance": INITIAL_BALANCE,
+        "balance": INITIAL_BALANCE,
+        "total_trades": 0,
+        "wins": 0,
+        "losses": 0,
+        "open_positions": []
+    })
+
+    if not isinstance(demo.get("open_positions"), list):
+        demo["open_positions"] = []
+
+    now = int(time.time())
+    demo = update_demo_positions(exchange, demo)
+    signals_found = 0
+
+    free_balance = get_free_balance(demo)
+
+    if free_balance > 5.0 and len(demo["open_positions"]) < MAX_OPEN_POSITIONS:
+        markets = exchange.load_markets()
+        tickers = exchange.fetch_tickers()
+        symbols = [s for s, m in markets.items() if m.get('swap') and m.get('quote') == 'USDT' and m.get('active') and (tickers.get(s, {}).get('quoteVolume', 0) or 0) >= 2_000_000]
+
+        print(f"Scanning {len(symbols)} symbols on 1h...", flush=True)
+        open_syms = {p["symbol"] for p in demo["open_positions"]}
+
+        for sym in symbols:
+            if len(demo["open_positions"]) >= MAX_OPEN_POSITIONS:
+                break
+            if sym in open_syms or (now - guard.get(sym, 0) < COOLDOWN_SECONDS):
+                continue
+            try:
+                ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=230)
+                if not ohlcv or len(ohlcv) < MIN_CANDLES:
+                    continue
+                df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                sig = analyze_fibo_strategy(df)
+                if sig:
+                    sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
+                    if sl_pct <= 0:
+                        continue
+
+                    current_free = get_free_balance(demo)
+                    margin = round(min(((demo["balance"] * RISK_PER_TRADE_PCT) / sl_pct) / LEVERAGE, current_free * 0.40), 2)
+                    if margin < 1.0:
+                        continue
+
+                    notional_value = margin * LEVERAGE
+                    open_fee = round(notional_value * FEE_RATE, 4)
+                    if current_free < (margin + open_fee):
+                        continue
+
+                    demo["balance"] = round(demo["balance"] - open_fee, 4)
+                    demo["open_positions"].append({
+                        "symbol": sym, "side": sig["side"], "entry": sig["entry"], "sl": sig["sl"],
+                        "tp1": sig["tp1"], "tp2": sig["tp2"], "liq": sig["liq"], "margin": margin,
+                        "open_fee": open_fee, "tp1_hit": False, "opened_at": now
+                    })
+                    open_syms.add(sym)
+                    guard[sym] = now
+                    signals_found += 1
+
+                    new_free_balance = get_free_balance(demo)
+                    name = sym.replace('/USDT:USDT', '').replace(':USDT', '')
+                    emoji = "🔴" if sig['side'] == "SHORT" else "🟢"
+                    cap = (
+                        f"{emoji} **ورود دمو XT (1h | {LEVERAGE}x)**\n"
+                        f"💎 `{name}/USDT` ({sig['side']})\n"
+                        f"💵 مارجین: `${margin:.2f}` (کارمزد ورود: `-${open_fee:.3f}`)\n"
+                        f"🏦 موجودی کل: `${demo['balance']:.2f}` | مانده آزاد: `${new_free_balance:.2f}`\n"
+                        f"🎯 ورود: `{sig['entry']}`\n"
+                        f"✅ TP1: `{sig['tp1']}` | TP2: `{sig['tp2']}`\n"
+                        f"🛑 SL: `{sig['sl']}` | لیکوئید: `{sig['liq']}`"
+                    )
+
+                    chart_file = f"chart_{name}.png"
+                    try:
+                        generate_signal_chart(df, sym, sig, chart_file)
+                    except Exception as ce:
+                        print(f"Chart Error: {ce}", flush=True)
+                        chart_file = None
+
+                    send_tg(cap, chart_path=chart_file)
+                    if chart_file and os.path.exists(chart_file):
+                        os.remove(chart_file)
+
+                time.sleep(0.05)
+            except Exception as e:
+                print(f"Error scanning {sym}: {e}", flush=True)
+
+    if signals_found == 0 and (now - guard.get("_last_heartbeat", 0) >= HEARTBEAT_SECONDS):
+        guard["_last_heartbeat"] = now
+        free_bal = get_free_balance(demo)
+        send_tg(
+            f"💓 **گزارش وضعیت ربات (1h)**\n"
+            f"✅ اسکن انجام شد | پوزیشن‌های باز: {len(demo['open_positions'])}/{MAX_OPEN_POSITIONS}\n"
+            f"🏦 موجودی کل: `${demo['balance']:.2f}` | مانده آزاد: `${free_bal:.2f}`"
+        )
+
+    save_json(GUARD_FILE, guard)
+    save_json(DEMO_FILE, demo)
+    print("DONE", flush=True)
+
+if __name__ == "__main__":
+    run_bot()
