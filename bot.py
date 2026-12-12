@@ -158,7 +158,6 @@ def update_demo_positions(exchange, demo):
 
     demo["open_positions"] = remaining
     return demo
-
 def run_bot():
     print("START XT DEMO BOT", flush=True)
     exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
@@ -227,3 +226,44 @@ def run_bot():
 
                     new_free_balance = get_free_balance(demo)
                     name = sym.replace('/USDT:USDT', '').replace(':USDT', '')
+                    emoji = "🔴" if sig['side'] == "SHORT" else "🟢"
+                    cap = (
+                        f"{emoji} **ورود دمو XT (5m | {LEVERAGE}x)**\n"
+                        f"💎 `{name}/USDT` ({sig['side']})\n"
+                        f"💵 مارجین: `${margin:.2f}` (کارمزد ورود: `-${open_fee:.3f}`)\n"
+                        f"🏦 موجودی کل: `${demo['balance']:.2f}` | مانده آزاد: `${new_free_balance:.2f}`\n"
+                        f"🎯 ورود: `{sig['entry']}`\n"
+                        f"✅ TP1: `{sig['tp1']}` | TP2: `{sig['tp2']}`\n"
+                        f"🛑 SL: `{sig['sl']}` | لیکوئید: `{sig['liq']}`"
+                    )
+
+                    chart_file = f"chart_{name}.png"
+                    try:
+                        generate_signal_chart(df, sym, sig, chart_file)
+                    except Exception as ce:
+                        print(f"Chart Error: {ce}", flush=True)
+                        chart_file = None
+
+                    send_tg(cap, chart_path=chart_file)
+                    if chart_file and os.path.exists(chart_file):
+                        os.remove(chart_file)
+
+                time.sleep(0.05)
+            except Exception as e:
+                print(f"Error scanning {sym}: {e}", flush=True)
+
+    if signals_found == 0 and (now - guard.get("_last_heartbeat", 0) >= HEARTBEAT_SECONDS):
+        guard["_last_heartbeat"] = now
+        free_bal = get_free_balance(demo)
+        send_tg(
+            f"💓 **گزارش وضعیت ربات**\n"
+            f"✅ اسکن انجام شد | پوزیشن‌های باز: {len(demo['open_positions'])}/{MAX_OPEN_POSITIONS}\n"
+            f"🏦 موجودی کل: `${demo['balance']:.2f}` | مانده آزاد: `${free_bal:.2f}`"
+        )
+
+    save_json(GUARD_FILE, guard)
+    save_json(DEMO_FILE, demo)
+    print("DONE", flush=True)
+
+if __name__ == "__main__":
+    run_bot()
