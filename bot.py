@@ -136,8 +136,7 @@ def update_demo_positions(exchange, demo):
                 demo["total_trades"] = demo.get("total_trades", 0) + 1
                 tot_pnl = demo["balance"] - INITIAL_BALANCE
                 wr = (demo["wins"] / demo["total_trades"] * 100) if demo["total_trades"] > 0 else 0
-                
-                # محاسبه مانده آزاد پس از آزاد شدن مارجین این پوزیشن
+
                 locked_others = sum(op.get("margin", 0) for op in remaining)
                 free_bal = round(max(0.0, demo["balance"] - locked_others), 2)
 
@@ -205,13 +204,12 @@ def run_bot():
                     sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
                     if sl_pct <= 0:
                         continue
-                    
+
                     current_free = get_free_balance(demo)
                     margin = round(min(((demo["balance"] * RISK_PER_TRADE_PCT) / sl_pct) / LEVERAGE, current_free * 0.30), 2)
                     if margin < 1.0:
                         continue
 
-                    # محاسبه و کسر کارمزد باز کردن معامله
                     notional_value = margin * LEVERAGE
                     open_fee = round(notional_value * FEE_RATE, 4)
                     if current_free < (margin + open_fee):
@@ -225,3 +223,7 @@ def run_bot():
                     })
                     open_syms.add(sym)
                     guard[sym] = now
+                    signals_found += 1
+
+                    new_free_balance = get_free_balance(demo)
+                    name = sym.replace('/USDT:USDT', '').replace(':USDT', '')
