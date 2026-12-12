@@ -1,10 +1,37 @@
 {
   "initial_balance": 100.0,
-  "balance": 100.0,
+  "balance": 99.8079,
   "total_trades": 0,
   "wins": 0,
   "losses": 0,
-  "open_positions": [],
+  "open_positions": [
+    {
+      "symbol": "CHR/USDT:USDT",
+      "side": "SHORT",
+      "entry": 0.0111,
+      "sl": 0.011377,
+      "tp1": 0.010601,
+      "tp2": 0.010268,
+      "liq": 0.011766,
+      "margin": 10.69,
+      "open_fee": 0.0962,
+      "tp1_hit": false,
+      "opened_at": 1797076254
+    },
+    {
+      "symbol": "BTW/USDT:USDT",
+      "side": "LONG",
+      "entry": 4.0267,
+      "sl": 3.926032,
+      "tp1": 4.207902,
+      "tp2": 4.328702,
+      "liq": 3.785098,
+      "margin": 10.66,
+      "open_fee": 0.0959,
+      "tp1_hit": false,
+      "opened_at": 1797076254
+    }
+  ],
   "closed_trades": [],
   "cooldowns": {}
 }
