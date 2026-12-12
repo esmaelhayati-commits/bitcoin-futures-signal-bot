@@ -92,7 +92,7 @@ def update_demo_positions(exchange, demo):
                     p["tp1_hit"] = True
                     free_bal = get_free_balance(demo)
                     send_tg(
-                        f"✅ **TP1 تاچ شد (دمو 1h)**\n"
+                        f"✅ **TP1 تاچ شد (SMC 1h)**\n"
                         f"💎 `{name}/USDT` (LONG)\n"
                         f"💰 سود خالص سیو شده: `${pnl_h:+.2f}` (کارمزد: `-${close_fee:.3f}`)\n"
                         f"🛡 پوزیشن ریسک‌فری شد.\n"
@@ -112,7 +112,7 @@ def update_demo_positions(exchange, demo):
                     p["tp1_hit"] = True
                     free_bal = get_free_balance(demo)
                     send_tg(
-                        f"✅ **TP1 تاچ شد (دمو 1h)**\n"
+                        f"✅ **TP1 تاچ شد (SMC 1h)**\n"
                         f"💎 `{name}/USDT` (SHORT)\n"
                         f"💰 سود خالص سیو شده: `${pnl_h:+.2f}` (کارمزد: `-${close_fee:.3f}`)\n"
                         f"🛡 پوزیشن ریسک‌فری شد.\n"
@@ -159,7 +159,7 @@ def update_demo_positions(exchange, demo):
     demo["open_positions"] = remaining
     return demo
 def run_bot():
-    print("START XT DEMO BOT (1H)", flush=True)
+    print("START XT DEMO BOT (SMC + DIV 1H/4H)", flush=True)
     exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
     guard = load_json(GUARD_FILE, {})
     demo = load_json(DEMO_FILE, {
@@ -185,7 +185,7 @@ def run_bot():
         tickers = exchange.fetch_tickers()
         symbols = [s for s, m in markets.items() if m.get('swap') and m.get('quote') == 'USDT' and m.get('active') and (tickers.get(s, {}).get('quoteVolume', 0) or 0) >= 2_000_000]
 
-        print(f"Scanning {len(symbols)} symbols on 1h...", flush=True)
+        print(f"Scanning {len(symbols)} symbols on 1h+4h...", flush=True)
         open_syms = {p["symbol"] for p in demo["open_positions"]}
 
         for sym in symbols:
@@ -194,18 +194,23 @@ def run_bot():
             if sym in open_syms or (now - guard.get(sym, 0) < COOLDOWN_SECONDS):
                 continue
             try:
-                ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=230)
-                if not ohlcv or len(ohlcv) < MIN_CANDLES:
+                ohlcv_1h = exchange.fetch_ohlcv(sym, timeframe="1h", limit=230)
+                if not ohlcv_1h or len(ohlcv_1h) < MIN_CANDLES:
                     continue
-                df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-                sig = analyze_fibo_strategy(df)
+                ohlcv_4h = exchange.fetch_ohlcv(sym, timeframe="4h", limit=70)
+                if not ohlcv_4h or len(ohlcv_4h) < 55:
+                    continue
+
+                df_1h = pd.DataFrame(ohlcv_1h, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                df_4h = pd.DataFrame(ohlcv_4h, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                sig = analyze_fibo_strategy(df_1h, df_4h)
                 if sig:
                     sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
                     if sl_pct <= 0:
                         continue
 
                     current_free = get_free_balance(demo)
-                    margin = round(min(((demo["balance"] * RISK_PER_TRADE_PCT) / sl_pct) / LEVERAGE, current_free * 0.40), 2)
+                    margin = round(min(((demo["balance"] * RISK_PER_TRADE_PCT) / sl_pct) / LEVERAGE, current_free * 0.45), 2)
                     if margin < 1.0:
                         continue
 
@@ -228,7 +233,7 @@ def run_bot():
                     name = sym.replace('/USDT:USDT', '').replace(':USDT', '')
                     emoji = "🔴" if sig['side'] == "SHORT" else "🟢"
                     cap = (
-                        f"{emoji} **ورود دمو XT (1h | {LEVERAGE}x)**\n"
+                        f"{emoji} **ورود دمو SMC+Div (1h/4h | {LEVERAGE}x)**\n"
                         f"💎 `{name}/USDT` ({sig['side']})\n"
                         f"💵 مارجین: `${margin:.2f}` (کارمزد ورود: `-${open_fee:.3f}`)\n"
                         f"🏦 موجودی کل: `${demo['balance']:.2f}` | مانده آزاد: `${new_free_balance:.2f}`\n"
@@ -239,7 +244,7 @@ def run_bot():
 
                     chart_file = f"chart_{name}.png"
                     try:
-                        generate_signal_chart(df, sym, sig, chart_file)
+                        generate_signal_chart(df_1h, sym, sig, chart_file)
                     except Exception as ce:
                         print(f"Chart Error: {ce}", flush=True)
                         chart_file = None
@@ -248,7 +253,7 @@ def run_bot():
                     if chart_file and os.path.exists(chart_file):
                         os.remove(chart_file)
 
-                time.sleep(0.05)
+                time.sleep(0.08)
             except Exception as e:
                 print(f"Error scanning {sym}: {e}", flush=True)
 
@@ -256,7 +261,7 @@ def run_bot():
         guard["_last_heartbeat"] = now
         free_bal = get_free_balance(demo)
         send_tg(
-            f"💓 **گزارش وضعیت ربات (1h)**\n"
+            f"💓 **گزارش وضعیت ربات (SMC 1h/4h)**\n"
             f"✅ اسکن انجام شد | پوزیشن‌های باز: {len(demo['open_positions'])}/{MAX_OPEN_POSITIONS}\n"
             f"🏦 موجودی کل: `${demo['balance']:.2f}` | مانده آزاد: `${free_bal:.2f}`"
         )
