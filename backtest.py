@@ -3,7 +3,6 @@ import time
 import ccxt
 import pandas as pd
 import requests
-from strategy import analyze_fibo_strategy, LEVERAGE, MIN_CANDLES
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
@@ -12,19 +11,13 @@ TG_BASE = "https://" + "api." + "telegram.org/bot"
 INITIAL_BALANCE = 100.0
 RISK_PER_TRADE_PCT = 0.02
 FEE_RATE = 0.0006
-TIMEFRAME = "5m"
 DAYS = 90
+MIN_CANDLES = 210
+
 SYMBOLS = [
-    "BTC/USDT:USDT",
-    "ETH/USDT:USDT",
-    "SOL/USDT:USDT",
-    "XRP/USDT:USDT",
-    "DOGE/USDT:USDT",
-    "ADA/USDT:USDT",
-    "AVAX/USDT:USDT",
-    "LINK/USDT:USDT",
-    "SUI/USDT:USDT",
-    "NEAR/USDT:USDT"
+    "BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "XRP/USDT:USDT",
+    "DOGE/USDT:USDT", "ADA/USDT:USDT", "AVAX/USDT:USDT", "LINK/USDT:USDT",
+    "SUI/USDT:USDT", "NEAR/USDT:USDT"
 ]
 
 def send_tg(text):
@@ -36,68 +29,115 @@ def send_tg(text):
     except Exception as e:
         print(f"TG Error: {e}", flush=True)
 
-def fetch_90d_ohlcv(exchange, symbol, days=90):
+def calculate_rsi(series, period=14):
+    delta = series.diff()
+    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
+    rs = gain / loss
+    return 100 - (100 / (1 + rs))
+
+def test_strategy(df, leverage, lookback, min_swing_pct):
+    if len(df) < MIN_CANDLES:
+        return None
+
+    curr = df.iloc[-2]
+    prev = df.iloc[-3]
+
+    recent_df = df.iloc[-lookback:-1]
+    highest_price = recent_df['high'].max()
+    lowest_price = recent_df['low'].min()
+    diff = highest_price - lowest_price
+
+    if diff == 0 or (diff / lowest_price) < min_swing_pct:
+        return None
+
+    high_idx = recent_df['high'].idxmax()
+    low_idx = recent_df['low'].idxmin()
+    liq_distance = (1 / leverage) * 0.90
+
+    # SHORT
+    if (low_idx > high_idx) and (curr['close'] < curr['ema200']) and (curr['ema50'] < curr['ema200']):
+        fib_05 = lowest_price + diff * 0.500
+        fib_618 = lowest_price + diff * 0.618
+        fib_786 = lowest_price + diff * 0.786
+
+        if ((prev['high'] >= fib_05) or (curr['high'] >= fib_05)) and (curr['close'] < fib_786):
+            if (curr['close'] < curr['open']) and (curr['close'] < fib_618):
+                if (35 < curr['rsi'] < 60) and (curr['rsi'] < prev['rsi']) and (curr['volume'] > curr['vol_ma']):
+                    entry = curr['close']
+                    sl_dist = max(0.010, min((fib_786 * 1.002 - entry) / entry, 0.025))
+                    sl = entry * (1 + sl_dist)
+                    risk = sl - entry
+                    return {'side': 'SHORT', 'entry': entry, 'sl': sl, 'tp1': entry - risk * 1.8, 'tp2': entry - risk * 3.0, 'liq': entry * (1 + liq_distance)}
+
+    # LONG
+    if (high_idx > low_idx) and (curr['close'] > curr['ema200']) and (curr['ema50'] > curr['ema200']):
+        fib_05 = highest_price - diff * 0.500
+        fib_618 = highest_price - diff * 0.618
+        fib_786 = highest_price - diff * 0.786
+
+        if ((prev['low'] <= fib_05) or (curr['low'] <= fib_05)) and (curr['close'] > fib_786):
+            if (curr['close'] > curr['open']) and (curr['close'] > fib_618):
+                if (40 < curr['rsi'] < 65) and (curr['rsi'] > prev['rsi']) and (curr['volume'] > curr['vol_ma']):
+                    entry = curr['close']
+                    sl_dist = max(0.010, min((entry - fib_786 * 0.998) / entry, 0.025))
+                    sl = entry * (1 - sl_dist)
+                    risk = entry - sl
+                    return {'side': 'LONG', 'entry': entry, 'sl': sl, 'tp1': entry + risk * 1.8, 'tp2': entry + risk * 3.0, 'liq': entry * (1 - liq_distance)}
+
+    return None
+
+def fetch_ohlcv_days(exchange, symbol, timeframe, days):
     since = exchange.milliseconds() - (days * 24 * 60 * 60 * 1000)
     all_ohlcv = []
     while since < exchange.milliseconds():
         try:
-            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=TIMEFRAME, since=since, limit=1000)
+            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=timeframe, since=since, limit=1000)
             if not ohlcv:
                 break
             all_ohlcv.extend(ohlcv)
             since = ohlcv[-1][0] + 1
-            time.sleep(0.15)
-        except Exception as e:
-            print(f"Error fetching {symbol}: {e}", flush=True)
+            time.sleep(0.12)
+        except Exception:
             break
     df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
     df.drop_duplicates(subset=['timestamp'], inplace=True)
     df.reset_index(drop=True, inplace=True)
+    if len(df) >= MIN_CANDLES:
+        df['rsi'] = calculate_rsi(df['close'], 14)
+        df['ema200'] = df['close'].ewm(span=200, adjust=False).mean()
+        df['ema50'] = df['close'].ewm(span=50, adjust=False).mean()
+        df['vol_ma'] = df['volume'].rolling(window=20).mean()
     return df
 
-def run_backtest():
-    print(f"--- شروع بک‌تست {DAYS} روزه روی {len(SYMBOLS)} ارز برتر ---", flush=True)
-    exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
-    
+def simulate(data_dict, leverage, lookback, min_swing_pct):
     balance = INITIAL_BALANCE
-    total_trades = 0
-    wins = 0
-    losses = 0
-    liquidations = 0
-    max_drawdown = 0.0
-    peak_balance = INITIAL_BALANCE
+    wins = losses = liqs = total_trades = 0
+    peak = INITIAL_BALANCE
+    max_dd = 0.0
 
-    for sym in SYMBOLS:
-        print(f"در حال دریافت دیتای 90 روزه {sym}...", flush=True)
-        df = fetch_90d_ohlcv(exchange, sym, DAYS)
-        if len(df) < MIN_CANDLES + 100:
+    for sym, df in data_dict.items():
+        if len(df) < MIN_CANDLES + 50:
             continue
-
-        sym_trades = 0
-        sym_wins = 0
-        sym_pnl = 0.0
-        in_position = False
+        in_pos = False
         pos = {}
 
         for i in range(MIN_CANDLES, len(df) - 1):
-            curr_candle = df.iloc[i]
-            hi = curr_candle['high']
-            lo = curr_candle['low']
+            row = df.iloc[i]
+            hi, lo = row['high'], row['low']
 
-            if in_position:
+            if in_pos:
                 side, entry, sl, tp1, tp2, liq, margin = pos['side'], pos['entry'], pos['sl'], pos['tp1'], pos['tp2'], pos['liq'], pos['margin']
-                exit_p, reason = None, None
+                exit_p = reason = None
 
                 if side == "LONG":
                     if lo <= liq: exit_p, reason = liq, "LIQ"
                     elif lo <= sl: exit_p, reason = sl, "SL"
                     elif hi >= tp2: exit_p, reason = tp2, "TP2"
                     elif hi >= tp1 and not pos['tp1_hit']:
-                        half_notional = (margin * 0.5) * LEVERAGE
-                        pnl_h = ((tp1 - entry) / entry) * half_notional - (half_notional * FEE_RATE)
-                        balance += pnl_h
-                        sym_pnl += pnl_h
-                        pos['margin'] = margin * 0.5
+                        hn = (margin * 0.5) * leverage
+                        balance += ((tp1 - entry) / entry) * hn - (hn * FEE_RATE)
+                        pos['margin'] *= 0.5
                         pos['sl'] = entry
                         pos['tp1_hit'] = True
                 else:
@@ -105,78 +145,71 @@ def run_backtest():
                     elif hi >= sl: exit_p, reason = sl, "SL"
                     elif lo <= tp2: exit_p, reason = tp2, "TP2"
                     elif lo <= tp1 and not pos['tp1_hit']:
-                        half_notional = (margin * 0.5) * LEVERAGE
-                        pnl_h = ((entry - tp1) / entry) * half_notional - (half_notional * FEE_RATE)
-                        balance += pnl_h
-                        sym_pnl += pnl_h
-                        pos['margin'] = margin * 0.5
+                        hn = (margin * 0.5) * leverage
+                        balance += ((entry - tp1) / entry) * hn - (hn * FEE_RATE)
+                        pos['margin'] *= 0.5
                         pos['sl'] = entry
                         pos['tp1_hit'] = True
 
                 if exit_p is not None:
-                    rem_notional = pos['margin'] * LEVERAGE
+                    rn = pos['margin'] * leverage
                     if reason == "LIQ":
                         pnl = -pos['margin']
-                        liquidations += 1
+                        liqs += 1
                         losses += 1
                     else:
-                        raw = ((exit_p - entry) / entry) * rem_notional if side == "LONG" else ((entry - exit_p) / entry) * rem_notional
-                        pnl = raw - (rem_notional * FEE_RATE)
-                        if pnl > 0 or pos['tp1_hit']:
-                            wins += 1
-                            sym_wins += 1
-                        else:
-                            losses += 1
-
+                        raw = ((exit_p - entry) / entry) * rn if side == "LONG" else ((entry - exit_p) / entry) * rn
+                        pnl = raw - (rn * FEE_RATE)
+                        if pnl > 0 or pos['tp1_hit']: wins += 1
+                        else: losses += 1
                     balance += pnl
-                    sym_pnl += pnl
                     total_trades += 1
-                    sym_trades += 1
-                    in_position = False
-
-                    if balance > peak_balance:
-                        peak_balance = balance
-                    dd = (peak_balance - balance) / peak_balance * 100
-                    if dd > max_drawdown:
-                        max_drawdown = dd
-
+                    in_pos = False
+                    peak = max(peak, balance)
+                    max_dd = max(max_dd, (peak - balance) / peak * 100)
                     if balance <= 5.0:
                         break
             else:
-                window_df = df.iloc[i-230:i+1]
-                sig = analyze_fibo_strategy(window_df)
+                sig = test_strategy(df.iloc[i-215:i+1], leverage, lookback, min_swing_pct)
                 if sig:
                     sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
                     if sl_pct > 0:
-                        margin = min(((balance * RISK_PER_TRADE_PCT) / sl_pct) / LEVERAGE, balance * 0.30)
-                        open_fee = (margin * LEVERAGE) * FEE_RATE
-                        if margin >= 1.0 and balance > (margin + open_fee):
-                            balance -= open_fee
-                            sym_pnl -= open_fee
-                            in_position = True
-                            pos = {
-                                'side': sig['side'], 'entry': sig['entry'], 'sl': sig['sl'],
-                                'tp1': sig['tp1'], 'tp2': sig['tp2'], 'liq': sig['liq'],
-                                'margin': margin, 'tp1_hit': False
-                            }
+                        margin = min(((balance * RISK_PER_TRADE_PCT) / sl_pct) / leverage, balance * 0.30)
+                        fee = (margin * leverage) * FEE_RATE
+                        if margin >= 1.0 and balance > (margin + fee):
+                            balance -= fee
+                            in_pos = True
+                            pos = {**sig, 'margin': margin, 'tp1_hit': False}
 
-        wr_sym = (sym_wins / sym_trades * 100) if sym_trades > 0 else 0
-        print(f"نتیجه {sym}: ترید={sym_trades} | وین‌ریت={wr_sym:.1f}% | سود/ضرر={sym_pnl:+.2f}$", flush=True)
+    wr = (wins / total_trades * 100) if total_trades > 0 else 0
+    net = balance - INITIAL_BALANCE
+    return balance, net, total_trades, wins, losses, wr, max_dd
 
-    total_wr = (wins / total_trades * 100) if total_trades > 0 else 0
-    net_profit = balance - INITIAL_BALANCE
-    net_pct = (net_profit / INITIAL_BALANCE) * 100
+def run_all():
+    exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
+    print("در حال دانلود دیتای 90 روزه 15m و 1h...", flush=True)
+    data_15m = {s: fetch_ohlcv_days(exchange, s, "15m", DAYS) for s in SYMBOLS}
+    data_1h = {s: fetch_ohlcv_days(exchange, s, "1h", DAYS) for s in SYMBOLS}
 
-    summary = (
-        f"📊 **نتیجه بک‌تست {DAYS} روزه ({TIMEFRAME} | {LEVERAGE}x)**\n"
-        f"💰 سرمایه اولیه: `${INITIAL_BALANCE:.2f}`\n"
-        f"🏦 موجودی نهایی: `${balance:.2f}` (`{net_profit:+.2f}$` | `{net_pct:+.1f}%`)\n"
-        f"📈 کل معاملات: `{total_trades}` (برد: `{wins}` | باخت: `{losses}` | لیکوئید: `{liquidations}`)\n"
-        f"🎯 وین‌ریت کل: `{total_wr:.1f}%`\n"
-        f"📉 بیشترین افت سرمایه: `{max_drawdown:.1f}%`"
-    )
-    print("\n" + summary, flush=True)
-    send_tg(summary)
+    scenarios = [
+        ("سناریو 1: تایم 15m | اهرم 10x", data_15m, 10, 96, 0.022),
+        ("سناریو 2: تایم 15m | اهرم 20x", data_15m, 20, 96, 0.022),
+        ("سناریو 3: تایم 1h | اهرم 15x", data_1h, 15, 72, 0.030),
+    ]
+
+    msg = f"📊 **مقایسه ۳ سناریو در بک‌تست {DAYS} روزه**\n💰 سرمایه اولیه: `$100.00`\n━━━━━━━━━━━━━━━\n"
+    for title, dataset, lev, lb, msp in scenarios:
+        bal, net, tr, w, l, wr, dd = simulate(dataset, lev, lb, msp)
+        line = (
+            f"🔹 **{title}**\n"
+            f"🏦 موجودی نهایی: `${bal:.2f}` (`{net:+.2f}$`)\n"
+            f"📈 ترید: `{tr}` (برد: `{w}` | باخت: `{l}`)\n"
+            f"🎯 وین‌ریت: `{wr:.1f}%` | افت سرمایه: `{dd:.1f}%`\n\n"
+        )
+        print(line, flush=True)
+        msg += line
+
+    send_tg(msg)
 
 if __name__ == "__main__":
-    run_backtest()
+    run_all()
