@@ -4,7 +4,32 @@
   "total_trades": 0,
   "wins": 0,
   "losses": 0,
-  "open_positions": [],
+  "open_positions": [
+    {
+      "symbol": "SQD/USDT:USDT",
+      "side": "SHORT",
+      "entry": 0.01079,
+      "sl": 0.010952,
+      "tp1": 0.010499,
+      "tp2": 0.010304,
+      "liq": 0.011178,
+      "margin": 5.33,
+      "tp1_hit": false,
+      "opened_at": 1797070846
+    },
+    {
+      "symbol": "AXTI/USDT:USDT",
+      "side": "LONG",
+      "entry": 33.82,
+      "sl": 33.60755,
+      "tp1": 34.20241,
+      "tp2": 34.457349,
+      "liq": 32.60248,
+      "margin": 12.74,
+      "tp1_hit": false,
+      "opened_at": 1797070846
+    }
+  ],
   "closed_trades": [],
   "cooldowns": {}
 }
