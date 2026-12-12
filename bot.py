@@ -9,7 +9,7 @@ from chart import generate_signal_chart
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
-TG_BASE = "https://" + "api." + "telegram.org/bot"
+TG_BASE = "https://telegram.org"
 
 GUARD_FILE = "signal_guard_state.json"
 DEMO_FILE = "live_trader_state.json"
@@ -55,7 +55,8 @@ def send_tg(text, chart_path=None):
 
 def update_demo_positions(exchange, demo):
     open_pos = demo.get("open_positions", [])
-    if not open_pos:
+    if not isinstance(open_pos, list) or not open_pos:
+        demo["open_positions"] = []
         return demo
 
     remaining = []
@@ -63,13 +64,13 @@ def update_demo_positions(exchange, demo):
         sym = p["symbol"]
         name = sym.replace('/USDT:USDT', '').replace(':USDT', '')
         try:
-            ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=3)
+            ohlcv = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=24)
             if not ohlcv:
                 remaining.append(p)
                 continue
 
-            hi = max(c[2] for c in ohlcv[-2:])
-            lo = min(c[3] for c in ohlcv[-2:])
+            hi = max(c[2] for c in ohlcv[-12:])
+            lo = min(c[3] for c in ohlcv[-12:])
             side, entry, sl, tp1, tp2, liq, margin = p["side"], p["entry"], p["sl"], p["tp1"], p["tp2"], p["liq"], p["margin"]
             exit_p, reason = None, None
 
@@ -117,7 +118,8 @@ def update_demo_positions(exchange, demo):
             else:
                 remaining.append(p)
             time.sleep(0.1)
-        except Exception:
+        except Exception as e:
+            print(f"Error updating {sym}: {e}", flush=True)
             remaining.append(p)
 
     demo["open_positions"] = remaining
@@ -136,8 +138,12 @@ def run_bot():
         "open_positions": []
     })
 
+    if not isinstance(demo.get("open_positions"), list):
+        demo["open_positions"] = []
+
     now = int(time.time())
     demo = update_demo_positions(exchange, demo)
+    signals_found = 0
 
     if demo["balance"] > 5.0 and len(demo["open_positions"]) < MAX_OPEN_POSITIONS:
         markets = exchange.load_markets()
@@ -173,33 +179,34 @@ def run_bot():
                     })
                     open_syms.add(sym)
                     guard[sym] = now
+                    signals_found += 1
 
                     name = sym.replace('/USDT:USDT', '').replace(':USDT', '')
                     emoji = "🔴" if sig['side'] == "SHORT" else "🟢"
                     cap = f"{emoji} **ورود دمو XT (5m | 25x)**\n💎 `{name}/USDT` ({sig['side']})\n💵 مارجین: `${margin:.2f}` از `${demo['balance']:.2f}`\n🎯 ورود: `{sig['entry']}`\n✅ TP1: `{sig['tp1']}` | TP2: `{sig['tp2']}`\n🛑 SL: `{sig['sl']}` | لیکوئید: `{sig['liq']}`"
-                    chart_path = generate_signal_chart(df, sym, sig)
-                    send_tg(cap, chart_path)
-                    if os.path.exists(chart_path):
-                        os.remove(chart_path)
-                time.sleep(0.1)
-            except Exception:
-                continue
+                    
+                    chart_file = f"chart_{name}.png"
+                    try:
+                        generate_signal_chart(df, sym, sig, chart_file)
+                    except Exception as ce:
+                        print(f"Chart Error: {ce}", flush=True)
+                        chart_file = None
 
-    last_hb = guard.get("_last_heartbeat", 0)
-    if now - last_hb >= HEARTBEAT_SECONDS:
-        tot_pnl = demo["balance"] - INITIAL_BALANCE
-        hb_msg = (
-            f"🟢 **گزارش سلامت ساعتی ربات**\n"
-            f"✅ اتصال به گیت‌هاب، صرافی XT و تلگرام سالم است.\n"
-            f"🏦 **موجودی دمو:** `${demo['balance']:.2f}` (`{tot_pnl:+.2f}$`)\n"
-            f"📂 **پوزیشن‌های باز:** `{len(demo['open_positions'])}` از `{MAX_OPEN_POSITIONS}`\n"
-            f"📊 **کل تریدها:** `{demo.get('total_trades', 0)}` (برد: {demo.get('wins', 0)} | باخت: {demo.get('losses', 0)})"
-        )
-        send_tg(hb_msg)
+                    send_tg(cap, chart_path=chart_file)
+                    if chart_file and os.path.exists(chart_file):
+                        os.remove(chart_file)
+
+                time.sleep(0.05)
+            except Exception as e:
+                print(f"Error scanning {sym}: {e}", flush=True)
+
+    if signals_found == 0 and (now - guard.get("_last_heartbeat", 0) >= HEARTBEAT_SECONDS):
         guard["_last_heartbeat"] = now
+        send_tg(f"💓 **گزارش وضعیت ربات**\n✅ اسکن انجام شد | پوزیشن‌های باز: {len(demo['open_positions'])}/{MAX_OPEN_POSITIONS}\n💵 موجودی فعلی: `${demo['balance']:.2f}`")
 
     save_json(GUARD_FILE, guard)
     save_json(DEMO_FILE, demo)
-    print(f"DONE | Balance: ${demo['balance']:.2f} | Open: {len(demo['open_positions'])}", flush=True)
+    print("DONE", flush=True)
 
-run_bot()
+if __name__ == "__main__":
+    run_bot()
