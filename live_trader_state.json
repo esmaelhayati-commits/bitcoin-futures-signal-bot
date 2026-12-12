@@ -1,10 +1,37 @@
 {
   "initial_balance": 100.0,
-  "balance": 100.0,
+  "balance": 99.7292,
   "total_trades": 0,
   "wins": 0,
   "losses": 0,
-  "open_positions": [],
+  "open_positions": [
+    {
+      "symbol": "KAVA/USDT:USDT",
+      "side": "SHORT",
+      "entry": 0.02279,
+      "sl": 0.0233,
+      "tp1": 0.021873,
+      "tp2": 0.021261,
+      "liq": 0.024157,
+      "margin": 11.92,
+      "open_fee": 0.1073,
+      "tp1_hit": false,
+      "opened_at": 1797083516
+    },
+    {
+      "symbol": "GRAM/USDT:USDT",
+      "side": "SHORT",
+      "entry": 0.774,
+      "sl": 0.785349,
+      "tp1": 0.753572,
+      "tp2": 0.739953,
+      "liq": 0.82044,
+      "margin": 18.17,
+      "open_fee": 0.1635,
+      "tp1_hit": false,
+      "opened_at": 1797083516
+    }
+  ],
   "closed_trades": [],
   "cooldowns": {}
 }
