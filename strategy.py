@@ -67,13 +67,14 @@ def analyze_fibo_strategy(df):
     lowest_price = recent_df['low'].min()
     diff = highest_price - lowest_price
 
-    if diff == 0 or (diff / lowest_price) < 0.018:
+    # کاهش حداقل نوسان به 1 درصد برای تایم‌فریم 5 دقیقه
+    if diff == 0 or (diff / lowest_price) < 0.010:
         return None
 
     high_idx = recent_df['high'].idxmax()
     low_idx = recent_df['low'].idxmin()
 
-    # سناریو 1: روند نزولی قوی + پولبک به فیبوناچی (SHORT)
+    # سناریو 1: روند نزولی + پولبک به فیبوناچی (SHORT)
     is_downtrend = (curr['close'] < curr['ema200']) and (curr['ema50'] < curr['ema200'])
     if (low_idx > high_idx) and is_downtrend:
         fib_levels = {
@@ -85,10 +86,12 @@ def analyze_fibo_strategy(df):
             '1.0': highest_price
         }
 
-        touched_zone = (prev['high'] >= fib_levels['0.5']) or (curr['high'] >= fib_levels['0.5'])
+        # قیمت وارد ناحیه اصلاحی 0.382 شده باشد
+        touched_zone = (prev['high'] >= fib_levels['0.382']) or (curr['high'] >= fib_levels['0.382'])
         not_broken_786 = curr['close'] < fib_levels['0.786']
-        rejected_down = (curr['close'] < curr['open']) and (curr['close'] < fib_levels['0.618'])
-        momentum_ok = (35 < curr['rsi'] < 58) and (curr['rsi'] < prev['rsi']) and (curr['volume'] > curr['vol_ma'] * 1.1)
+        # کندل تایید نزولی و بسته شدن زیر تراز 0.5
+        rejected_down = (curr['close'] < curr['open']) and (curr['close'] < fib_levels['0.5'])
+        momentum_ok = (30 < curr['rsi'] < 62) and (curr['rsi'] < prev['rsi']) and (curr['volume'] > curr['vol_ma'] * 0.85)
 
         if touched_zone and not_broken_786 and rejected_down and momentum_ok:
             risk_data = calculate_risk_and_liquidation(curr['close'], 'SHORT', fib_levels['0.786'], LEVERAGE)
@@ -99,7 +102,7 @@ def analyze_fibo_strategy(df):
                 **risk_data
             }
 
-    # سناریو 2: روند صعودی قوی + اصلاح به فیبوناچی (LONG)
+    # سناریو 2: روند صعودی + اصلاح به فیبوناچی (LONG)
     is_uptrend = (curr['close'] > curr['ema200']) and (curr['ema50'] > curr['ema200'])
     if (high_idx > low_idx) and is_uptrend:
         fib_levels = {
@@ -111,10 +114,10 @@ def analyze_fibo_strategy(df):
             '1.0': lowest_price
         }
 
-        touched_zone = (prev['low'] <= fib_levels['0.5']) or (curr['low'] <= fib_levels['0.5'])
+        touched_zone = (prev['low'] <= fib_levels['0.382']) or (curr['low'] <= fib_levels['0.382'])
         not_broken_786 = curr['close'] > fib_levels['0.786']
-        bounced_up = (curr['close'] > curr['open']) and (curr['close'] > fib_levels['0.618'])
-        momentum_ok = (42 < curr['rsi'] < 65) and (curr['rsi'] > prev['rsi']) and (curr['volume'] > curr['vol_ma'] * 1.1)
+        bounced_up = (curr['close'] > curr['open']) and (curr['close'] > fib_levels['0.5'])
+        momentum_ok = (38 < curr['rsi'] < 70) and (curr['rsi'] > prev['rsi']) and (curr['volume'] > curr['vol_ma'] * 0.85)
 
         if touched_zone and not_broken_786 and bounced_up and momentum_ok:
             risk_data = calculate_risk_and_liquidation(curr['close'], 'LONG', fib_levels['0.786'], LEVERAGE)
@@ -126,3 +129,4 @@ def analyze_fibo_strategy(df):
             }
 
     return None
+
