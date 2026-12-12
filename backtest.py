@@ -2,6 +2,7 @@ import os
 import time
 import ccxt
 import pandas as pd
+import numpy as np
 import requests
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -29,26 +30,52 @@ def send_tg(text):
     except Exception as e:
         print(f"TG Error: {e}", flush=True)
 
-def calculate_rsi(series, period=14):
-    delta = series.diff()
-    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
+def calculate_indicators(df):
+    delta = df['close'].diff()
+    gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
     rs = gain / loss
-    return 100 - (100 / (1 + rs))
+    df['rsi'] = 100 - (100 / (1 + rs))
+    
+    df['ema200'] = df['close'].ewm(span=200, adjust=False).mean()
+    df['ema50'] = df['close'].ewm(span=50, adjust=False).mean()
+    df['vol_ma'] = df['volume'].rolling(window=20).mean()
 
-def test_strategy(df, leverage, lookback, min_swing_pct):
+    # محاسبه ADX (14) برای تشخیص قدرت روند
+    high, low, close = df['high'], df['low'], df['close']
+    plus_dm = high.diff()
+    minus_dm = -low.diff()
+    plus_dm = np.where((plus_dm > minus_dm) & (plus_dm > 0), plus_dm, 0.0)
+    minus_dm = np.where((minus_dm > plus_dm) & (minus_dm > 0), minus_dm, 0.0)
+    
+    tr1 = high - low
+    tr2 = (high - close.shift()).abs()
+    tr3 = (low - close.shift()).abs()
+    tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+    atr = tr.rolling(14).mean()
+    
+    plus_di = 100 * (pd.Series(plus_dm, index=df.index).rolling(14).mean() / atr)
+    minus_di = 100 * (pd.Series(minus_dm, index=df.index).rolling(14).mean() / atr)
+    dx = (abs(plus_di - minus_di) / (plus_di + minus_di)) * 100
+    df['adx'] = dx.rolling(14).mean()
+    return df
+
+def test_strategy_1h(df, leverage, tp1_rr=1.8, tp2_rr=3.0, use_adx=False):
     if len(df) < MIN_CANDLES:
         return None
 
     curr = df.iloc[-2]
     prev = df.iloc[-3]
 
-    recent_df = df.iloc[-lookback:-1]
+    if use_adx and (pd.isna(curr['adx']) or curr['adx'] < 20):
+        return None
+
+    recent_df = df.iloc[-72:-1]
     highest_price = recent_df['high'].max()
     lowest_price = recent_df['low'].min()
     diff = highest_price - lowest_price
 
-    if diff == 0 or (diff / lowest_price) < min_swing_pct:
+    if diff == 0 or (diff / lowest_price) < 0.030:
         return None
 
     high_idx = recent_df['high'].idxmax()
@@ -68,7 +95,7 @@ def test_strategy(df, leverage, lookback, min_swing_pct):
                     sl_dist = max(0.010, min((fib_786 * 1.002 - entry) / entry, 0.025))
                     sl = entry * (1 + sl_dist)
                     risk = sl - entry
-                    return {'side': 'SHORT', 'entry': entry, 'sl': sl, 'tp1': entry - risk * 1.8, 'tp2': entry - risk * 3.0, 'liq': entry * (1 + liq_distance)}
+                    return {'side': 'SHORT', 'entry': entry, 'sl': sl, 'tp1': entry - risk * tp1_rr, 'tp2': entry - risk * tp2_rr, 'liq': entry * (1 + liq_distance)}
 
     # LONG
     if (high_idx > low_idx) and (curr['close'] > curr['ema200']) and (curr['ema50'] > curr['ema200']):
@@ -83,41 +110,38 @@ def test_strategy(df, leverage, lookback, min_swing_pct):
                     sl_dist = max(0.010, min((entry - fib_786 * 0.998) / entry, 0.025))
                     sl = entry * (1 - sl_dist)
                     risk = entry - sl
-                    return {'side': 'LONG', 'entry': entry, 'sl': sl, 'tp1': entry + risk * 1.8, 'tp2': entry + risk * 3.0, 'liq': entry * (1 - liq_distance)}
+                    return {'side': 'LONG', 'entry': entry, 'sl': sl, 'tp1': entry + risk * tp1_rr, 'tp2': entry + risk * tp2_rr, 'liq': entry * (1 - liq_distance)}
 
     return None
 
-def fetch_ohlcv_days(exchange, symbol, timeframe, days):
+def fetch_1h_days(exchange, symbol, days):
     since = exchange.milliseconds() - (days * 24 * 60 * 60 * 1000)
     all_ohlcv = []
     while since < exchange.milliseconds():
         try:
-            ohlcv = exchange.fetch_ohlcv(symbol, timeframe=timeframe, since=since, limit=1000)
+            ohlcv = exchange.fetch_ohlcv(symbol, timeframe="1h", since=since, limit=1000)
             if not ohlcv:
                 break
             all_ohlcv.extend(ohlcv)
             since = ohlcv[-1][0] + 1
-            time.sleep(0.12)
+            time.sleep(0.1)
         except Exception:
             break
     df = pd.DataFrame(all_ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
     df.drop_duplicates(subset=['timestamp'], inplace=True)
     df.reset_index(drop=True, inplace=True)
     if len(df) >= MIN_CANDLES:
-        df['rsi'] = calculate_rsi(df['close'], 14)
-        df['ema200'] = df['close'].ewm(span=200, adjust=False).mean()
-        df['ema50'] = df['close'].ewm(span=50, adjust=False).mean()
-        df['vol_ma'] = df['volume'].rolling(window=20).mean()
+        df = calculate_indicators(df)
     return df
 
-def simulate(data_dict, leverage, lookback, min_swing_pct):
+def simulate(data_dict, leverage, tp1_rr, tp2_rr, use_adx):
     balance = INITIAL_BALANCE
-    wins = losses = liqs = total_trades = 0
+    wins = losses = total_trades = 0
     peak = INITIAL_BALANCE
     max_dd = 0.0
 
     for sym, df in data_dict.items():
-        if len(df) < MIN_CANDLES + 50:
+        if len(df) < MIN_CANDLES + 20:
             continue
         in_pos = False
         pos = {}
@@ -155,7 +179,6 @@ def simulate(data_dict, leverage, lookback, min_swing_pct):
                     rn = pos['margin'] * leverage
                     if reason == "LIQ":
                         pnl = -pos['margin']
-                        liqs += 1
                         losses += 1
                     else:
                         raw = ((exit_p - entry) / entry) * rn if side == "LONG" else ((entry - exit_p) / entry) * rn
@@ -170,7 +193,7 @@ def simulate(data_dict, leverage, lookback, min_swing_pct):
                     if balance <= 5.0:
                         break
             else:
-                sig = test_strategy(df.iloc[i-215:i+1], leverage, lookback, min_swing_pct)
+                sig = test_strategy_1h(df.iloc[i-215:i+1], leverage, tp1_rr, tp2_rr, use_adx)
                 if sig:
                     sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
                     if sl_pct > 0:
@@ -185,21 +208,21 @@ def simulate(data_dict, leverage, lookback, min_swing_pct):
     net = balance - INITIAL_BALANCE
     return balance, net, total_trades, wins, losses, wr, max_dd
 
-def run_all():
+def run_optimization():
     exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
-    print("در حال دانلود دیتای 90 روزه 15m و 1h...", flush=True)
-    data_15m = {s: fetch_ohlcv_days(exchange, s, "15m", DAYS) for s in SYMBOLS}
-    data_1h = {s: fetch_ohlcv_days(exchange, s, "1h", DAYS) for s in SYMBOLS}
+    print("در حال دریافت دیتای 90 روزه 1h...", flush=True)
+    data_1h = {s: fetch_1h_days(exchange, s, DAYS) for s in SYMBOLS}
 
     scenarios = [
-        ("سناریو 1: تایم 15m | اهرم 10x", data_15m, 10, 96, 0.022),
-        ("سناریو 2: تایم 15m | اهرم 20x", data_15m, 20, 96, 0.022),
-        ("سناریو 3: تایم 1h | اهرم 15x", data_1h, 15, 72, 0.030),
+        ("A: پایه فعلی (15x | RR 1.8/3.0)", 15, 1.8, 3.0, False),
+        ("B: تارگت بلندتر (15x | RR 2.0/4.0)", 15, 2.0, 4.0, False),
+        ("C: فیلتر روند ADX>20 (15x | RR 1.8/3.0)", 15, 1.8, 3.0, True),
+        ("D: ترکیب بهینه (10x | ADX>20 | RR 2.0/4.0)", 10, 2.0, 4.0, True),
     ]
 
-    msg = f"📊 **مقایسه ۳ سناریو در بک‌تست {DAYS} روزه**\n💰 سرمایه اولیه: `$100.00`\n━━━━━━━━━━━━━━━\n"
-    for title, dataset, lev, lb, msp in scenarios:
-        bal, net, tr, w, l, wr, dd = simulate(dataset, lev, lb, msp)
+    msg = f"🚀 **بهینه‌سازی استراتژی روی تایم‌فریم 1h ({DAYS} روز)**\n💰 سرمایه اولیه: `$100.00`\n━━━━━━━━━━━━━━━\n"
+    for title, lev, tp1, tp2, adx in scenarios:
+        bal, net, tr, w, l, wr, dd = simulate(data_1h, lev, tp1, tp2, adx)
         line = (
             f"🔹 **{title}**\n"
             f"🏦 موجودی نهایی: `${bal:.2f}` (`{net:+.2f}$`)\n"
@@ -212,4 +235,4 @@ def run_all():
     send_tg(msg)
 
 if __name__ == "__main__":
-    run_all()
+    run_optimization()
