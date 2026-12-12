@@ -1,6 +1,6 @@
 {
   "initial_balance": 100.0,
-  "balance": 99.7292,
+  "balance": 99.5968,
   "total_trades": 0,
   "wins": 0,
   "losses": 0,
@@ -30,6 +30,19 @@
       "open_fee": 0.1635,
       "tp1_hit": false,
       "opened_at": 1797083516
+    },
+    {
+      "symbol": "LINK/USDT:USDT",
+      "side": "SHORT",
+      "entry": 7.183,
+      "sl": 7.312873,
+      "tp1": 6.949229,
+      "tp2": 6.793381,
+      "liq": 7.61398,
+      "margin": 14.71,
+      "open_fee": 0.1324,
+      "tp1_hit": false,
+      "opened_at": 1797084068
     }
   ],
   "closed_trades": [],
