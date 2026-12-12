@@ -1,9 +1,9 @@
 {
   "initial_balance": 100.0,
-  "balance": 100.0,
-  "total_trades": 0,
+  "balance": 97.8184,
+  "total_trades": 1,
   "wins": 0,
-  "losses": 0,
+  "losses": 1,
   "open_positions": [
     {
       "symbol": "XRP/USDT:USDT",
@@ -30,16 +30,17 @@
       "opened_at": 1797071461
     },
     {
-      "symbol": "POWR/USDT:USDT",
-      "side": "LONG",
-      "entry": 0.03831,
-      "sl": 0.037735,
-      "tp1": 0.039344,
-      "tp2": 0.040034,
-      "liq": 0.036931,
-      "margin": 5.33,
+      "symbol": "ONE/USDT:USDT",
+      "side": "SHORT",
+      "entry": 0.000865,
+      "sl": 0.000875,
+      "tp1": 0.000847,
+      "tp2": 0.000835,
+      "liq": 0.000896,
+      "margin": 6.78,
+      "open_fee": 0.1017,
       "tp1_hit": false,
-      "opened_at": 1797071461
+      "opened_at": 1797072408
     }
   ],
   "closed_trades": [],
