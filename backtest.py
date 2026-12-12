@@ -10,7 +10,6 @@ TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 TG_BASE = "https://" + "api." + "telegram.org/bot"
 
 INITIAL_BALANCE = 100.0
-RISK_PER_TRADE_PCT = 0.04
 LEVERAGE = 15
 FEE_RATE = 0.0006
 DAYS = 90
@@ -45,42 +44,39 @@ def add_indicators(df):
     df['ema50'] = df['close'].ewm(span=50, adjust=False).mean()
     df['ema200'] = df['close'].ewm(span=200, adjust=False).mean()
     
-    # تشخیص Order Block (باکس عرضه و تقاضا) در 40 کندل اخیر
     df['bull_ob'] = df['low'].rolling(40).min()
     df['bear_ob'] = df['high'].rolling(40).max()
     return df
 
-def check_smc_div_signal(df, htf_trend=None):
+def check_1h_signal(df, htf_trend, flexible=False):
     if len(df) < MIN_CANDLES:
         return None
 
     curr = df.iloc[-2]
-    prev = df.iloc[-3]
-    win = df.iloc[-35:-2]
+    win = df.iloc[-40:-2] if flexible else df.iloc[-35:-2]
     
     highest = win['high'].max()
     lowest = win['low'].min()
     diff = highest - lowest
-    if diff == 0 or (diff / lowest) < 0.020:
+    if diff == 0 or (diff / lowest) < (0.018 if flexible else 0.020):
         return None
 
     liq_dist = (1 / LEVERAGE) * 0.90
+    fib_level = 0.500 if flexible else 0.618
+    div_tol = 0.990 if flexible else 0.996
 
-    # --- سناریو SHORT: قیمت در ناحیه عرضه (باکس قرمز / فیبو 0.618-0.786) + واگرایی منفی RSI و MACD ---
-    if htf_trend in (None, 'DOWN'):
-        fib_618 = lowest + diff * 0.618
-        in_supply_zone = (curr['high'] >= fib_618) and (curr['high'] >= curr['bear_ob'] * 0.992)
-        
-        # واگرایی منفی همزمان RSI و MACD در سقف
+    # SHORT
+    if htf_trend == 'DOWN':
+        fib_zone = lowest + diff * fib_level
+        in_supply_zone = (curr['high'] >= fib_zone) and (curr['high'] >= curr['bear_ob'] * 0.988)
         p_idx = win['high'].idxmax()
         p_candle = df.loc[p_idx]
         bear_div = (
-            (curr['high'] >= p_candle['high'] * 0.996) and
+            (curr['high'] >= p_candle['high'] * div_tol) and
             (curr['rsi'] < p_candle['rsi']) and
             (curr['macd'] < p_candle['macd']) and
             (curr['close'] < curr['open'])
         )
-
         if in_supply_zone and bear_div:
             entry = curr['close']
             sl_dist = max(0.010, min((highest * 1.003 - entry) / entry, 0.025))
@@ -88,21 +84,18 @@ def check_smc_div_signal(df, htf_trend=None):
             risk = sl - entry
             return {'side': 'SHORT', 'entry': entry, 'sl': sl, 'tp1': entry - risk * 1.8, 'tp2': entry - risk * 3.0, 'liq': entry * (1 + liq_dist)}
 
-    # --- سناریو LONG: قیمت در ناحیه تقاضا (باکس سبز / فیبو 0.618-0.786) + واگرایی مثبت RSI و MACD ---
-    if htf_trend in (None, 'UP'):
-        fib_618 = highest - diff * 0.618
-        in_demand_zone = (curr['low'] <= fib_618) and (curr['low'] <= curr['bull_ob'] * 1.008)
-        
-        # واگرایی مثبت همزمان RSI و MACD در کف
+    # LONG
+    if htf_trend == 'UP':
+        fib_zone = highest - diff * fib_level
+        in_demand_zone = (curr['low'] <= fib_zone) and (curr['low'] <= curr['bull_ob'] * 1.012)
         t_idx = win['low'].idxmin()
         t_candle = df.loc[t_idx]
         bull_div = (
-            (curr['low'] <= t_candle['low'] * 1.004) and
+            (curr['low'] <= t_candle['low'] * (2 - div_tol)) and
             (curr['rsi'] > t_candle['rsi']) and
             (curr['macd'] > t_candle['macd']) and
             (curr['close'] > curr['open'])
         )
-
         if in_demand_zone and bull_div:
             entry = curr['close']
             sl_dist = max(0.010, min((entry - lowest * 0.997) / entry, 0.025))
@@ -130,15 +123,15 @@ def fetch_ohlcv_days(exchange, symbol, timeframe, days):
         df = add_indicators(df)
     return df
 
-def simulate(data_ltf, data_htf=None):
+def simulate_1h(data_1h, data_4h, risk_pct, flexible=False, htf_ema='ema50'):
     balance = INITIAL_BALANCE
     wins = losses = total_trades = 0
     peak = INITIAL_BALANCE
     max_dd = 0.0
 
-    for sym, df in data_ltf.items():
+    for sym, df in data_1h.items():
         if len(df) < MIN_CANDLES + 20: continue
-        htf_df = data_htf.get(sym) if data_htf else None
+        htf_df = data_4h.get(sym)
         in_pos = False
         pos = {}
 
@@ -180,41 +173,42 @@ def simulate(data_ltf, data_htf=None):
                     if balance <= 5.0: break
             else:
                 htf_trend = None
-                if htf_df is not None and len(htf_df) > 50:
+                if htf_df is not None and len(htf_df) > 200:
                     past_htf = htf_df[htf_df['timestamp'] <= ts]
-                    if len(past_htf) > 50:
+                    if len(past_htf) > 200:
                         last_h = past_htf.iloc[-1]
-                        htf_trend = 'UP' if last_h['close'] > last_h['ema50'] else 'DOWN'
+                        htf_trend = 'UP' if last_h['close'] > last_h[htf_ema] else 'DOWN'
 
-                sig = check_smc_div_signal(df.iloc[i-215:i+1], htf_trend)
-                if sig:
-                    sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
-                    if sl_pct > 0:
-                        margin = min(((balance * RISK_PER_TRADE_PCT) / sl_pct) / LEVERAGE, balance * 0.40)
-                        fee = (margin * LEVERAGE) * FEE_RATE
-                        if margin >= 1.0 and balance > (margin + fee):
-                            balance -= fee; in_pos = True
-                            pos = {**sig, 'margin': margin, 'tp1_hit': False}
+                if htf_trend:
+                    sig = check_1h_signal(df.iloc[i-215:i+1], htf_trend, flexible)
+                    if sig:
+                        sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
+                        if sl_pct > 0:
+                            margin = min(((balance * risk_pct) / sl_pct) / LEVERAGE, balance * 0.45)
+                            fee = (margin * LEVERAGE) * FEE_RATE
+                            if margin >= 1.0 and balance > (margin + fee):
+                                balance -= fee; in_pos = True
+                                pos = {**sig, 'margin': margin, 'tp1_hit': False}
 
     wr = (wins / total_trades * 100) if total_trades > 0 else 0
     return balance, balance - INITIAL_BALANCE, total_trades, wins, losses, wr, max_dd
 
-def run_smc_test():
+def run_1h_deep_test():
     exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
-    print("در حال دانلود دیتای 90 روزه 15m, 1h و 4h...", flush=True)
-    data_15m = {s: fetch_ohlcv_days(exchange, s, "15m", DAYS) for s in SYMBOLS}
+    print("در حال دریافت دیتای 90 روزه 1h و 4h...", flush=True)
     data_1h = {s: fetch_ohlcv_days(exchange, s, "1h", DAYS) for s in SYMBOLS}
-    data_4h = {s: fetch_ohlcv_days(exchange, s, "4h", DAYS + 15) for s in SYMBOLS}
+    data_4h = {s: fetch_ohlcv_days(exchange, s, "4h", DAYS + 35) for s in SYMBOLS}
 
     scenarios = [
-        ("1: تایم 15m + فیلتر 4h + اسمارت مانی و واگرایی", data_15m, data_4h),
-        ("2: تایم 1h + فیلتر 4h + اسمارت مانی و واگرایی", data_1h, data_4h),
-        ("3: تایم 1h فقط اسمارت مانی و واگرایی (بدون 4h)", data_1h, None),
+        ("A: پایه برنده (ریسک 4% | 4h EMA50)", 0.04, False, 'ema50'),
+        ("B: افزایش ریسک (ریسک 6% | 4h EMA50)", 0.06, False, 'ema50'),
+        ("C: سیگنال بیشتر (ریسک 4% | واگرایی منعطف)", 0.04, True, 'ema50'),
+        ("D: فیلتر روند بلندمدت (ریسک 5% | 4h EMA200)", 0.05, True, 'ema200'),
     ]
 
-    msg = f"🧠 **تست استراتژی چارت شما (SMC + فیبو + واگرایی)**\n💰 سرمایه: `$100` | اهرم: `{LEVERAGE}x` | ریسک: `4%`\n━━━━━━━━━━━━━━━\n"
-    for title, d_ltf, d_htf in scenarios:
-        bal, net, tr, w, l, wr, dd = simulate(d_ltf, d_htf)
+    msg = f"🎯 **تست تخصصی تایم‌فریم 1h ({DAYS} روز)**\n💰 سرمایه: `$100` | اهرم: `{LEVERAGE}x`\n━━━━━━━━━━━━━━━\n"
+    for title, r_pct, flex, ema_col in scenarios:
+        bal, net, tr, w, l, wr, dd = simulate_1h(data_1h, data_4h, r_pct, flex, ema_col)
         line = (
             f"🔹 **{title}**\n"
             f"🏦 موجودی: `${bal:.2f}` (`{net:+.2f}$`)\n"
@@ -227,4 +221,4 @@ def run_smc_test():
     send_tg(msg)
 
 if __name__ == "__main__":
-    run_smc_test()
+    run_1h_deep_test()
