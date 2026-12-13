@@ -1,9 +1,9 @@
 {
   "initial_balance": 100.0,
-  "balance": 86.9777,
-  "total_trades": 3,
+  "balance": 83.0555,
+  "total_trades": 4,
   "wins": 0,
-  "losses": 3,
+  "losses": 4,
   "open_positions": [
     {
       "symbol": "KAVA/USDT:USDT",
@@ -19,19 +19,6 @@
       "opened_at": 1797083516
     },
     {
-      "symbol": "MANTA/USDT:USDT",
-      "side": "LONG",
-      "entry": 0.02966,
-      "sl": 0.029212,
-      "tp1": 0.030466,
-      "tp2": 0.031004,
-      "liq": 0.02788,
-      "margin": 16.13,
-      "open_fee": 0.1452,
-      "tp1_hit": false,
-      "opened_at": 1797138066
-    },
-    {
       "symbol": "ZRO/USDT:USDT",
       "side": "SHORT",
       "entry": 0.6606,
@@ -43,6 +30,19 @@
       "open_fee": 0.1061,
       "tp1_hit": false,
       "opened_at": 1797145263
+    },
+    {
+      "symbol": "HBAR/USDT:USDT",
+      "side": "SHORT",
+      "entry": 0.0475,
+      "sl": 0.048274,
+      "tp1": 0.046106,
+      "tp2": 0.045177,
+      "liq": 0.05035,
+      "margin": 13.61,
+      "open_fee": 0.1225,
+      "tp1_hit": false,
+      "opened_at": 1797176451
     }
   ],
   "closed_trades": [],
