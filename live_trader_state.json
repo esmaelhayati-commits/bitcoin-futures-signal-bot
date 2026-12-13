@@ -1,6 +1,6 @@
 {
   "initial_balance": 100.0,
-  "balance": 83.0555,
+  "balance": 86.1383,
   "total_trades": 4,
   "wins": 0,
   "losses": 4,
@@ -22,13 +22,13 @@
       "symbol": "ZRO/USDT:USDT",
       "side": "SHORT",
       "entry": 0.6606,
-      "sl": 0.673615,
+      "sl": 0.6606,
       "tp1": 0.637173,
       "tp2": 0.621556,
       "liq": 0.700236,
-      "margin": 11.79,
+      "margin": 5.895,
       "open_fee": 0.1061,
-      "tp1_hit": false,
+      "tp1_hit": true,
       "opened_at": 1797145263
     },
     {
