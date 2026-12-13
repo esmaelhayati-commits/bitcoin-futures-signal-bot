@@ -1,9 +1,9 @@
 {
   "initial_balance": 100.0,
-  "balance": 91.2057,
-  "total_trades": 2,
+  "balance": 87.0838,
+  "total_trades": 3,
   "wins": 0,
-  "losses": 2,
+  "losses": 3,
   "open_positions": [
     {
       "symbol": "KAVA/USDT:USDT",
@@ -17,19 +17,6 @@
       "open_fee": 0.1073,
       "tp1_hit": false,
       "opened_at": 1797083516
-    },
-    {
-      "symbol": "LINK/USDT:USDT",
-      "side": "SHORT",
-      "entry": 7.183,
-      "sl": 7.312873,
-      "tp1": 6.949229,
-      "tp2": 6.793381,
-      "liq": 7.61398,
-      "margin": 14.71,
-      "open_fee": 0.1324,
-      "tp1_hit": false,
-      "opened_at": 1797084068
     },
     {
       "symbol": "MANTA/USDT:USDT",
