@@ -1,9 +1,9 @@
 {
   "initial_balance": 100.0,
-  "balance": 95.3021,
-  "total_trades": 1,
+  "balance": 91.2057,
+  "total_trades": 2,
   "wins": 0,
-  "losses": 1,
+  "losses": 2,
   "open_positions": [
     {
       "symbol": "KAVA/USDT:USDT",
@@ -32,17 +32,17 @@
       "opened_at": 1797084068
     },
     {
-      "symbol": "BTC/USDT:USDT",
-      "side": "SHORT",
-      "entry": 47602.3,
-      "sl": 48410.798,
-      "tp1": 46147.0036,
-      "tp2": 45176.806,
-      "liq": 50458.438,
-      "margin": 14.98,
-      "open_fee": 0.1348,
+      "symbol": "MANTA/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.02966,
+      "sl": 0.029212,
+      "tp1": 0.030466,
+      "tp2": 0.031004,
+      "liq": 0.02788,
+      "margin": 16.13,
+      "open_fee": 0.1452,
       "tp1_hit": false,
-      "opened_at": 1797121862
+      "opened_at": 1797138066
     }
   ],
   "closed_trades": [],
