@@ -24,12 +24,12 @@ def calculate_rsi_ewm(series, period=14):
 
 def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=15):
     liq_distance = (1 / leverage) * 0.90
-    min_sl_pct = 0.008   # حداقل 0.8% استاپ متناسب با 15m (پوشش کامل کارمزد و اسلیپیج)
-    max_sl_pct = 0.022   # حداکثر 2.2% استاپ متناسب با 15m
+    min_sl_pct = 0.015
+    max_sl_pct = 0.035
 
     if side == 'SHORT':
         approx_liq = entry_price * (1 + liq_distance)
-        raw_sl = swing_extreme * 1.003
+        raw_sl = swing_extreme * 1.004
         sl_dist = (raw_sl - entry_price) / entry_price
         sl_dist = max(min_sl_pct, min(sl_dist, max_sl_pct))
         stop_loss = entry_price * (1 + sl_dist)
@@ -39,7 +39,7 @@ def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=15
         take_profit_2 = entry_price - (risk * 3.0)
     else:
         approx_liq = entry_price * (1 - liq_distance)
-        raw_sl = swing_extreme * 0.997
+        raw_sl = swing_extreme * 0.996
         sl_dist = (entry_price - raw_sl) / entry_price
         sl_dist = max(min_sl_pct, min(sl_dist, max_sl_pct))
         stop_loss = entry_price * (1 - sl_dist)
@@ -60,19 +60,15 @@ def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=15
     }
 
 
-def analyze_fibo_strategy(df, df_htf=None):
-    """
-    df: کندل‌های تایم‌فریم ورود (15m)
-    df_htf: کندل‌های تایم‌فریم روند بالاتر (1h)
-    """
+def analyze_fibo_strategy(df, df_4h=None):
     if len(df) < MIN_CANDLES:
         return None
 
-    if df_htf is not None and len(df_htf) >= 55:
-        df_htf = df_htf.copy()
-        df_htf['ema50'] = df_htf['close'].ewm(span=50, adjust=False).mean()
-        last_htf = df_htf.iloc[-2]
-        htf_trend = 'UP' if last_htf['close'] > last_htf['ema50'] else 'DOWN'
+    if df_4h is not None and len(df_4h) >= 55:
+        df_4h = df_4h.copy()
+        df_4h['ema50'] = df_4h['close'].ewm(span=50, adjust=False).mean()
+        last_4h = df_4h.iloc[-2]
+        htf_trend = 'UP' if last_4h['close'] > last_4h['ema50'] else 'DOWN'
     else:
         return None
 
@@ -91,14 +87,13 @@ def analyze_fibo_strategy(df, df_htf=None):
     lowest_price = win['low'].min()
     diff = highest_price - lowest_price
 
-    # حداقل دامنه نوسان 1.0% برای تایم‌فریم 15 دقیقه
-    if diff == 0 or (diff / lowest_price) < 0.010:
+    if diff == 0 or (diff / lowest_price) < 0.018:
         return None
 
-    div_tol = 0.993
+    div_tol = 0.990
 
-    # سناریو 1: SHORT در روند نزولی 1 ساعته
-    if htf_trend == 'DOWN' and (diff / lowest_price) >= 0.012:
+    # سناریو 1: SHORT
+    if htf_trend == 'DOWN' and (diff / lowest_price) >= 0.022:
         fib_levels = {
             '0.0': lowest_price,
             '0.382': lowest_price + diff * 0.382,
@@ -130,7 +125,7 @@ def analyze_fibo_strategy(df, df_htf=None):
                 **risk_data
             }
 
-    # سناریو 2: LONG در روند صعودی 1 ساعته
+    # سناریو 2: LONG
     if htf_trend == 'UP':
         fib_levels = {
             '0.0': highest_price,
@@ -141,7 +136,7 @@ def analyze_fibo_strategy(df, df_htf=None):
             '1.0': lowest_price
         }
 
-        in_demand_zone = (curr['low'] <= fib_levels['0.5']) and (curr['low'] <= curr['bull_ob'] * 1.008)
+        in_demand_zone = (curr['low'] <= fib_levels['0.5']) and (curr['low'] <= curr['bull_ob'] * 1.012)
         t_idx = win['low'].idxmin()
         t_candle = df.loc[t_idx]
 
