@@ -1,20 +1,5 @@
 """
 backtest.py - backtest of the REAL bot strategy.
-
-It imports analyze_fibo_strategy / LEVERAGE from strategy.py, so the signal logic is
-exactly the code the bot runs. The input given to the strategy mirrors bot.py:
-  - last 230 x 1h candles (the last one is a placeholder for the still-forming candle)
-  - last 70 x 4h candles (the last one is a placeholder for the still-forming candle)
-so the 4h EMA50 is warmed up on the same 70 candles as in live.
-
-Portfolio rules mirror bot.py: shared balance, max 3 open positions, 4h cooldown per symbol,
-4% risk, margin cap 45% of free balance, fee 0.06%, TP1 closes half and moves SL to entry.
-
-Pessimistic assumptions: SL is checked before TP inside a candle, the breakeven stop after
-TP1 is active from the NEXT candle, stop exits are gap-aware and pay slippage.
-
-Run:    python backtest.py
-Smoke:  python backtest.py --synthetic    (random data, only checks that the code runs)
 """
 import os
 import sys
@@ -29,7 +14,7 @@ from strategy import analyze_fibo_strategy, LEVERAGE
 # ============================ CONFIG ============================
 INITIAL_BALANCE = 100.0
 FEE_RATE = 0.0006
-SLIPPAGE = 0.0003          # on entry fill and on stop-loss exits
+SLIPPAGE = 0.0003
 MAX_OPEN = 3
 MARGIN_CAP = 0.45
 COOLDOWN_MS = 4 * 3600 * 1000
@@ -37,8 +22,8 @@ COOLDOWN_MS = 4 * 3600 * 1000
 DAYS = int(os.getenv("BT_DAYS", "365"))
 OOS_DAYS = int(os.getenv("BT_OOS_DAYS", "30"))
 
-N1 = 229                   # closed 1h candles given to the strategy (+1 forming = 230, like bot.py)
-N4 = 69                    # closed 4h candles given to the strategy (+1 forming = 70, like bot.py)
+N1 = 229
+N4 = 69
 
 H1 = 3600 * 1000
 H4 = 4 * H1
@@ -52,10 +37,9 @@ SYMBOLS = [
 
 # name, risk per trade, side filter (None = both)
 SCENARIOS = [
-    ("BOT as is (risk 4%)", 0.04, None),
-    ("BOT, risk 2%",        0.02, None),
-    ("BOT, LONG only",      0.04, "LONG"),
-    ("BOT, SHORT only",     0.04, "SHORT"),
+    ("BOT, risk 1.5%",           0.015, None),
+    ("BOT, LONG only (1.5%)",    0.015, "LONG"),
+    ("BOT, SHORT only (1.5%)",   0.015, "SHORT"),
 ]
 
 SYNTHETIC = "--synthetic" in sys.argv
@@ -90,7 +74,7 @@ def fetch_ohlcv_days(ex, symbol, tf, days):
         time.sleep(0.1)
     df = pd.DataFrame(rows, columns=COLS)
     df = df.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
-    if len(df) and df["timestamp"].iloc[-1] + tf_ms > now:   # drop the forming candle
+    if len(df) and df["timestamp"].iloc[-1] + tf_ms > now:
         df = df.iloc[:-1].reset_index(drop=True)
     return df
 
@@ -109,8 +93,6 @@ def synthetic_df(tf_ms, n, seed, start_ts):
 
 
 def make_df(a, lo, hi, step):
-    """Closed candles a[lo:hi] plus one placeholder 'forming' candle (flat at the last close),
-    so the strategy (which reads iloc[-2]) sees what it sees live, without any future data."""
     block = a[lo:hi]
     last = block[-1]
     c = last[4]
@@ -119,8 +101,6 @@ def make_df(a, lo, hi, step):
 
 
 def trend_array(a1, a4):
-    """4h trend (+1 UP / -1 DOWN / 0 unknown) at the close of each 1h candle, closed 4h candles only.
-    Used only by the edge study as a baseline (full-history EMA50)."""
     close4 = a4[:, 4]
     ema = pd.Series(close4).ewm(span=50, adjust=False).mean().to_numpy()
     m = np.searchsorted(a4[:, 0] + H4, a1[:, 0] + H1, side="right")
@@ -133,13 +113,11 @@ def trend_array(a1, a4):
 
 
 def compute_signals(a1, a4):
-    """Run the real strategy once per closed 1h candle. Signals do not depend on the
-    portfolio, so they are computed once and reused by every scenario."""
     close_times4 = a4[:, 0] + H4
     sigs = {}
     for s in range(N1 - 1, len(a1)):
-        T = a1[s, 0] + H1                                   # moment candle s closes
-        m = int(np.searchsorted(close_times4, T, side="right"))   # closed 4h candles at T
+        T = a1[s, 0] + H1
+        m = int(np.searchsorted(close_times4, T, side="right"))
         if m < N4:
             continue
         df1 = make_df(a1, s + 1 - N1, s + 1, H1)
@@ -220,7 +198,7 @@ def simulate(data, timeline, risk_pct, side_only):
                     balance += pnl_h
                     p["realized"] += pnl_h
                     p["margin"] *= 0.5
-                    p["sl"] = p["entry"]          # breakeven stop, active from the NEXT candle
+                    p["sl"] = p["entry"]
                     p["tp1_hit"] = True
                 hit_tp2 = (hi >= p["tp2"]) if is_long else (lo <= p["tp2"])
                 if p["tp1_hit"] and hit_tp2:
@@ -346,8 +324,6 @@ def send_tg(text):
 
 # ============================ EDGE STUDY ============================
 def bracket_R(d, s, side, sl_pct, horizon=240):
-    """Gross R (no fees) of the bot's exit scheme starting at the close of candle s:
-    SL = -1R | TP1 at 1.8R closes half, then stop at entry | TP2 at 3R. Pessimistic: stop checked first."""
     c, hi_a, lo_a = d["close"], d["high"], d["low"]
     n = len(c)
     if s + 1 >= n:
@@ -367,7 +343,7 @@ def bracket_R(d, s, side, sl_pct, horizon=240):
             tp1_hit = True
         if tp1_hit and ((hi >= tp2) if sgn == 1 else (lo <= tp2)):
             return 2.4, True
-    mtm = sgn * (c[end - 1] - e) / (e * sl_pct)           # unresolved: mark to market
+    mtm = sgn * (c[end - 1] - e) / (e * sl_pct)
     return (0.9 + 0.5 * mtm if tp1_hit else mtm), tp1_hit
 
 
@@ -385,8 +361,6 @@ def measure(d, s, side, sl_pct):
 
 
 def edge_study(data, K=20, seed=0):
-    """Do the strategy's signals beat random entries taken in the same 4h trend direction,
-    with the same side and the same stop distance? Results are in R (stop distance = 1R)."""
     rng = np.random.default_rng(seed)
     rows = {"SIGNAL": [], "BASELINE": []}
     for sym, d in data.items():
