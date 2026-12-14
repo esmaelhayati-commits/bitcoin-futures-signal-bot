@@ -1,8 +1,8 @@
 {
   "initial_balance": 100.0,
-  "balance": 83.6758,
-  "total_trades": 11,
-  "wins": 1,
+  "balance": 86.5084,
+  "total_trades": 12,
+  "wins": 2,
   "losses": 10,
   "open_positions": [
     {
@@ -17,19 +17,6 @@
       "open_fee": 0.0652,
       "tp1_hit": false,
       "opened_at": 1797257006
-    },
-    {
-      "symbol": "IOTA/USDT:USDT",
-      "side": "SHORT",
-      "entry": 0.0251,
-      "sl": 0.0251,
-      "tp1": 0.024422,
-      "tp2": 0.023971,
-      "liq": 0.026606,
-      "margin": 4.255,
-      "open_fee": 0.0766,
-      "tp1_hit": true,
-      "opened_at": 1797262854
     }
   ],
   "closed_trades": [],
