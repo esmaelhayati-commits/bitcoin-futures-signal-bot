@@ -1,9 +1,9 @@
 {
   "initial_balance": 100.0,
-  "balance": 89.8958,
-  "total_trades": 4,
+  "balance": 87.9412,
+  "total_trades": 5,
   "wins": 0,
-  "losses": 4,
+  "losses": 5,
   "open_positions": [
     {
       "symbol": "KAVA/USDT:USDT",
@@ -54,19 +54,6 @@
       "liq": 0.01677,
       "margin": 4.29,
       "open_fee": 0.0386,
-      "tp1_hit": false,
-      "opened_at": 1797264066
-    },
-    {
-      "symbol": "ROBO/USDT:USDT",
-      "side": "LONG",
-      "entry": 0.002529,
-      "sl": 0.002465,
-      "tp1": 0.002644,
-      "tp2": 0.002721,
-      "liq": 0.002377,
-      "margin": 5.03,
-      "open_fee": 0.0453,
       "tp1_hit": false,
       "opened_at": 1797264066
     }
