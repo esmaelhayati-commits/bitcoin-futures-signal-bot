@@ -1,5 +1,5 @@
 """
-backtest.py - backtest of the REAL bot strategy.
+backtest.py - backtest of the REAL bot strategy (High Utilization).
 """
 import os
 import sys
@@ -15,8 +15,8 @@ from strategy import analyze_fibo_strategy, LEVERAGE
 INITIAL_BALANCE = 100.0
 FEE_RATE = 0.0006
 SLIPPAGE = 0.0003
-MAX_OPEN = 3
-MARGIN_CAP = 0.45
+MAX_OPEN = 8               # افزایش ظرفیت همزمان برای استفاده از مارجین آزاد اهرم 15
+MARGIN_CAP = 0.85          # اجازه استفاده تا 85% از موجودی آزاد
 COOLDOWN_MS = 4 * 3600 * 1000
 
 DAYS = int(os.getenv("BT_DAYS", "365"))
@@ -37,9 +37,10 @@ SYMBOLS = [
 
 # name, risk per trade, side filter (None = both)
 SCENARIOS = [
-    ("BOT, risk 1.5%",           0.015, None),
-    ("BOT, LONG only (1.5%)",    0.015, "LONG"),
-    ("BOT, SHORT only (1.5%)",   0.015, "SHORT"),
+    ("BOTH - risk 2.0% (max 8)",   0.020, None),
+    ("BOTH - risk 3.0% (max 8)",   0.030, None),
+    ("SHORT - risk 2.5% (max 8)",  0.025, "SHORT"),
+    ("SHORT - risk 3.5% (max 8)",  0.035, "SHORT"),
 ]
 
 SYNTHETIC = "--synthetic" in sys.argv
@@ -171,7 +172,6 @@ def simulate(data, timeline, risk_pct, side_only):
     peak, max_dd = balance, 0.0
 
     for t in timeline:
-        # ---------- 1) manage open positions on candle t ----------
         still = []
         for p in open_pos:
             d = data[p["sym"]]
@@ -221,7 +221,6 @@ def simulate(data, timeline, risk_pct, side_only):
                            "reason": reason, "net": net, "r": net / p["risk_amt"]})
         open_pos = still
 
-        # ---------- 2) new signals on the candle that just closed ----------
         free = balance - sum(p["margin"] for p in open_pos)
         if len(open_pos) < MAX_OPEN and free > 5.0:
             for sym in SYMBOLS:
@@ -260,7 +259,6 @@ def simulate(data, timeline, risk_pct, side_only):
                 })
                 last_open[sym] = t
 
-        # ---------- 3) mark-to-market equity and drawdown ----------
         unreal = 0.0
         for p in open_pos:
             d = data[p["sym"]]
@@ -309,104 +307,6 @@ def side_line(trades):
     return "  " + " | ".join(out)
 
 
-def send_tg(text):
-    tok, chat = os.getenv("TELEGRAM_BOT_TOKEN"), os.getenv("TELEGRAM_CHAT_ID")
-    if not tok or not chat:
-        return
-    try:
-        import requests
-        url = "https://" + "api." + "telegram.org/bot" + tok + "/sendMessage"
-        for i in range(0, len(text), 3800):
-            requests.post(url, data={"chat_id": chat, "text": text[i:i + 3800]}, timeout=15)
-    except Exception as e:
-        print(f"TG error: {e}", flush=True)
-
-
-# ============================ EDGE STUDY ============================
-def bracket_R(d, s, side, sl_pct, horizon=240):
-    c, hi_a, lo_a = d["close"], d["high"], d["low"]
-    n = len(c)
-    if s + 1 >= n:
-        return None
-    sgn = 1 if side == "LONG" else -1
-    e = c[s]
-    sl = e * (1 - sgn * sl_pct)
-    tp1 = e * (1 + sgn * sl_pct * 1.8)
-    tp2 = e * (1 + sgn * sl_pct * 3.0)
-    tp1_hit = False
-    end = min(n, s + 1 + horizon)
-    for j in range(s + 1, end):
-        hi, lo = hi_a[j], lo_a[j]
-        if (lo <= sl) if sgn == 1 else (hi >= sl):
-            return (0.9 if tp1_hit else -1.0), tp1_hit
-        if not tp1_hit and ((hi >= tp1) if sgn == 1 else (lo <= tp1)):
-            tp1_hit = True
-        if tp1_hit and ((hi >= tp2) if sgn == 1 else (lo <= tp2)):
-            return 2.4, True
-    mtm = sgn * (c[end - 1] - e) / (e * sl_pct)
-    return (0.9 + 0.5 * mtm if tp1_hit else mtm), tp1_hit
-
-
-def measure(d, s, side, sl_pct):
-    r = bracket_R(d, s, side, sl_pct)
-    if r is None:
-        return None
-    g, tp1 = r
-    sgn = 1 if side == "LONG" else -1
-    e = d["close"][s]
-    out = {"side": side, "g": g, "net": g - 2 * FEE_RATE / sl_pct, "tp1": 1.0 if tp1 else 0.0}
-    for h in (12, 24):
-        out[f"f{h}"] = sgn * (d["close"][s + h] - e) / (e * sl_pct) if s + h < len(d["close"]) else np.nan
-    return out
-
-
-def edge_study(data, K=20, seed=0):
-    rng = np.random.default_rng(seed)
-    rows = {"SIGNAL": [], "BASELINE": []}
-    for sym, d in data.items():
-        n = len(d["close"])
-        pools = {}
-        for t in (1, -1):
-            idx = np.where(d["trend"] == t)[0]
-            pools[t] = idx[(idx >= N1 - 1) & (idx < n - 2)]
-        for ts_, sig in d["sigs"].items():
-            s = d["idx"][ts_]
-            sl_pct = abs(sig["sl"] - sig["entry"]) / sig["entry"]
-            m = measure(d, s, sig["side"], sl_pct)
-            if m is None:
-                continue
-            rows["SIGNAL"].append(m)
-            pool = pools[1 if sig["side"] == "LONG" else -1]
-            if len(pool) == 0:
-                continue
-            for j in rng.choice(pool, size=min(K, len(pool)), replace=False):
-                mb = measure(d, int(j), sig["side"], sl_pct)
-                if mb is not None:
-                    rows["BASELINE"].append(mb)
-
-    def agg(lst, key):
-        v = np.array([x[key] for x in lst], dtype=float)
-        v = v[~np.isnan(v)]
-        return (v.mean(), v.std() / np.sqrt(len(v))) if len(v) > 1 else (np.nan, np.nan)
-
-    out = ["\nEDGE STUDY (R = stop distance; gross = before fees; net = after 0.06% fees; no slippage)"]
-    for side in (None, "LONG", "SHORT"):
-        label = side or "ALL"
-        out.append(f"  [{label}]")
-        res = {}
-        for name in ("SIGNAL", "BASELINE"):
-            lst = [x for x in rows[name] if side is None or x["side"] == side]
-            res[name] = {k: agg(lst, k) for k in ("g", "net", "tp1", "f12", "f24")}
-            g, net, tp1 = res[name]["g"], res[name]["net"], res[name]["tp1"]
-            f12, f24 = res[name]["f12"], res[name]["f24"]
-            out.append(f"    {name:<9} n={len(lst):<5} gross {g[0]:+.3f}R (±{g[1]:.3f}) | net {net[0]:+.3f}R | "
-                       f"TP1 hit {tp1[0] * 100:.1f}% | fwd12h {f12[0]:+.3f}R | fwd24h {f24[0]:+.3f}R")
-        dg = res["SIGNAL"]["g"][0] - res["BASELINE"]["g"][0]
-        se = np.sqrt(res["SIGNAL"]["g"][1] ** 2 + res["BASELINE"]["g"][1] ** 2)
-        out.append(f"    signal minus baseline (gross): {dg:+.3f}R  (~{dg / se if se > 0 else float('nan'):+.1f} std errors)")
-    return out
-
-
 def main():
     data = load_data()
     if not data:
@@ -419,11 +319,6 @@ def main():
     days_total = (timeline[-1] - timeline[0]) / (24 * H1)
     print(f"\nTimeline: {days_total:.0f} days | symbols: {len(data)} | OOS = last {OOS_DAYS} days\n", flush=True)
 
-    lines = [f"BACKTEST | {days_total:.0f}d | {len(data)} symbols | start ${INITIAL_BALANCE:.0f} | {LEVERAGE}x | "
-             f"max {MAX_OPEN} pos | fee {FEE_RATE * 100:.2f}% | slip {SLIPPAGE * 100:.2f}%"]
-    edge_lines = edge_study(data)
-    print("\n".join(edge_lines), flush=True)
-    lines.extend(edge_lines)
     for name, risk, side_only in SCENARIOS:
         r = simulate(data, timeline, risk, side_only)
         tr = r["trades"]
@@ -438,10 +333,7 @@ def main():
             fmt("OOS", stats(oos_tr)),
             side_line(tr),
         ]
-        lines.extend(block)
         print("\n".join(block), flush=True)
-
-    send_tg("\n".join(lines))
 
 
 if __name__ == "__main__":
