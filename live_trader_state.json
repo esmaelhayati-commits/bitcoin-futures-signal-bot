@@ -1,6 +1,6 @@
 {
   "initial_balance": 100.0,
-  "balance": 99.8548,
+  "balance": 99.741,
   "total_trades": 0,
   "wins": 0,
   "losses": 0,
@@ -30,6 +30,32 @@
       "open_fee": 0.0652,
       "tp1_hit": false,
       "opened_at": 1797257006
+    },
+    {
+      "symbol": "FIL/USDT:USDT",
+      "side": "SHORT",
+      "entry": 0.4042,
+      "sl": 0.411841,
+      "tp1": 0.390447,
+      "tp2": 0.381278,
+      "liq": 0.428452,
+      "margin": 7.04,
+      "open_fee": 0.0634,
+      "tp1_hit": false,
+      "opened_at": 1797260471
+    },
+    {
+      "symbol": "FOGO/USDT:USDT",
+      "side": "SHORT",
+      "entry": 0.001221,
+      "sl": 0.00125,
+      "tp1": 0.001169,
+      "tp2": 0.001134,
+      "liq": 0.001294,
+      "margin": 5.6,
+      "open_fee": 0.0504,
+      "tp1_hit": false,
+      "opened_at": 1797260471
     }
   ],
   "closed_trades": [],
