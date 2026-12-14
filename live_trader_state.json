@@ -1,50 +1,10 @@
 {
   "initial_balance": 100.0,
-  "balance": 74.8236,
-  "total_trades": 7,
+  "balance": 100.0,
+  "total_trades": 0,
   "wins": 0,
-  "losses": 7,
-  "open_positions": [
-    {
-      "symbol": "ZRO/USDT:USDT",
-      "side": "SHORT",
-      "entry": 0.6606,
-      "sl": 0.6606,
-      "tp1": 0.637173,
-      "tp2": 0.621556,
-      "liq": 0.700236,
-      "margin": 5.895,
-      "open_fee": 0.1061,
-      "tp1_hit": true,
-      "opened_at": 1797145263
-    },
-    {
-      "symbol": "DASH/USDT:USDT",
-      "side": "SHORT",
-      "entry": 28.48,
-      "sl": 29.04688,
-      "tp1": 27.459616,
-      "tp2": 26.77936,
-      "liq": 30.1888,
-      "margin": 10.51,
-      "open_fee": 0.0946,
-      "tp1_hit": false,
-      "opened_at": 1797228649
-    },
-    {
-      "symbol": "ARKM/USDT:USDT",
-      "side": "SHORT",
-      "entry": 0.05865,
-      "sl": 0.06004,
-      "tp1": 0.056149,
-      "tp2": 0.054481,
-      "liq": 0.062169,
-      "margin": 8.43,
-      "open_fee": 0.0759,
-      "tp1_hit": false,
-      "opened_at": 1797247255
-    }
-  ],
+  "losses": 0,
+  "open_positions": [],
   "closed_trades": [],
   "cooldowns": {}
 }
