@@ -1,9 +1,9 @@
 {
   "initial_balance": 100.0,
-  "balance": 86.1638,
-  "total_trades": 7,
+  "balance": 82.4779,
+  "total_trades": 9,
   "wins": 0,
-  "losses": 7,
+  "losses": 9,
   "open_positions": [
     {
       "symbol": "KAVA/USDT:USDT",
@@ -43,32 +43,6 @@
       "open_fee": 0.0766,
       "tp1_hit": true,
       "opened_at": 1797262854
-    },
-    {
-      "symbol": "LYN/USDT:USDT",
-      "side": "LONG",
-      "entry": 0.01784,
-      "sl": 0.01731,
-      "tp1": 0.018793,
-      "tp2": 0.019429,
-      "liq": 0.01677,
-      "margin": 4.29,
-      "open_fee": 0.0386,
-      "tp1_hit": false,
-      "opened_at": 1797264066
-    },
-    {
-      "symbol": "SKHY/USDT:USDT",
-      "side": "LONG",
-      "entry": 128.32,
-      "sl": 125.31672,
-      "tp1": 133.725904,
-      "tp2": 137.32984,
-      "liq": 120.6208,
-      "margin": 4.82,
-      "open_fee": 0.0434,
-      "tp1_hit": false,
-      "opened_at": 1797274870
     }
   ],
   "closed_trades": [],
