@@ -1,9 +1,9 @@
 {
   "initial_balance": 100.0,
-  "balance": 87.9117,
-  "total_trades": 6,
+  "balance": 86.1638,
+  "total_trades": 7,
   "wins": 0,
-  "losses": 6,
+  "losses": 7,
   "open_positions": [
     {
       "symbol": "KAVA/USDT:USDT",
@@ -67,19 +67,6 @@
       "liq": 120.6208,
       "margin": 4.82,
       "open_fee": 0.0434,
-      "tp1_hit": false,
-      "opened_at": 1797274870
-    },
-    {
-      "symbol": "PYTH/USDT:USDT",
-      "side": "LONG",
-      "entry": 0.04145,
-      "sl": 0.040707,
-      "tp1": 0.042788,
-      "tp2": 0.04368,
-      "liq": 0.038963,
-      "margin": 6.29,
-      "open_fee": 0.0566,
       "tp1_hit": false,
       "opened_at": 1797274870
     }
