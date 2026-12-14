@@ -1,9 +1,9 @@
 {
   "initial_balance": 100.0,
-  "balance": 87.9111,
-  "total_trades": 5,
+  "balance": 84.5611,
+  "total_trades": 6,
   "wins": 0,
-  "losses": 5,
+  "losses": 6,
   "open_positions": [
     {
       "symbol": "KAVA/USDT:USDT",
@@ -56,19 +56,6 @@
       "open_fee": 0.0386,
       "tp1_hit": false,
       "opened_at": 1797264066
-    },
-    {
-      "symbol": "UVXY/USDT:USDT",
-      "side": "LONG",
-      "entry": 22.35,
-      "sl": 21.56775,
-      "tp1": 23.75805,
-      "tp2": 24.69675,
-      "liq": 21.009,
-      "margin": 3.35,
-      "open_fee": 0.0301,
-      "tp1_hit": false,
-      "opened_at": 1797267671
     }
   ],
   "closed_trades": [],
