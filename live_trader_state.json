@@ -1,6 +1,6 @@
 {
   "initial_balance": 100.0,
-  "balance": 85.4405,
+  "balance": 85.4113,
   "total_trades": 10,
   "wins": 1,
   "losses": 9,
@@ -30,6 +30,19 @@
       "open_fee": 0.0766,
       "tp1_hit": true,
       "opened_at": 1797262854
+    },
+    {
+      "symbol": "MVLL/USDT:USDT",
+      "side": "LONG",
+      "entry": 8.69,
+      "sl": 8.38585,
+      "tp1": 9.23747,
+      "tp2": 9.60245,
+      "liq": 8.1686,
+      "margin": 3.25,
+      "open_fee": 0.0292,
+      "tp1_hit": false,
+      "opened_at": 1797285668
     }
   ],
   "closed_trades": [],
