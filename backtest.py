@@ -34,7 +34,7 @@ MAX_OPEN = 3
 MARGIN_CAP = 0.45
 COOLDOWN_MS = 4 * 3600 * 1000
 
-DAYS = int(os.getenv("BT_DAYS", "180"))
+DAYS = int(os.getenv("BT_DAYS", "365"))
 OOS_DAYS = int(os.getenv("BT_OOS_DAYS", "30"))
 
 N1 = 229                   # closed 1h candles given to the strategy (+1 forming = 230, like bot.py)
@@ -118,6 +118,20 @@ def make_df(a, lo, hi, step):
     return pd.DataFrame(np.vstack([block, dummy]), columns=COLS)
 
 
+def trend_array(a1, a4):
+    """4h trend (+1 UP / -1 DOWN / 0 unknown) at the close of each 1h candle, closed 4h candles only.
+    Used only by the edge study as a baseline (full-history EMA50)."""
+    close4 = a4[:, 4]
+    ema = pd.Series(close4).ewm(span=50, adjust=False).mean().to_numpy()
+    m = np.searchsorted(a4[:, 0] + H4, a1[:, 0] + H1, side="right")
+    last = np.clip(m - 1, 0, None)
+    tr = np.zeros(len(a1), dtype=int)
+    ok = m >= 60
+    tr[ok & (close4[last] > ema[last])] = 1
+    tr[ok & (close4[last] <= ema[last])] = -1
+    return tr
+
+
 def compute_signals(a1, a4):
     """Run the real strategy once per closed 1h candle. Signals do not depend on the
     portfolio, so they are computed once and reused by every scenario."""
@@ -166,7 +180,8 @@ def load_data():
               f"signals: {nl} LONG / {len(sigs) - nl} SHORT", flush=True)
         ts = a1[:, 0].astype(np.int64)
         data[sym] = {"ts": ts, "open": a1[:, 1], "high": a1[:, 2], "low": a1[:, 3], "close": a1[:, 4],
-                     "idx": {int(t): i for i, t in enumerate(ts)}, "sigs": sigs}
+                     "idx": {int(t): i for i, t in enumerate(ts)}, "sigs": sigs,
+                     "trend": trend_array(a1, a4)}
     print(f"Data + signals ready in {time.time() - t0:.0f}s", flush=True)
     return data
 
@@ -329,6 +344,95 @@ def send_tg(text):
         print(f"TG error: {e}", flush=True)
 
 
+# ============================ EDGE STUDY ============================
+def bracket_R(d, s, side, sl_pct, horizon=240):
+    """Gross R (no fees) of the bot's exit scheme starting at the close of candle s:
+    SL = -1R | TP1 at 1.8R closes half, then stop at entry | TP2 at 3R. Pessimistic: stop checked first."""
+    c, hi_a, lo_a = d["close"], d["high"], d["low"]
+    n = len(c)
+    if s + 1 >= n:
+        return None
+    sgn = 1 if side == "LONG" else -1
+    e = c[s]
+    sl = e * (1 - sgn * sl_pct)
+    tp1 = e * (1 + sgn * sl_pct * 1.8)
+    tp2 = e * (1 + sgn * sl_pct * 3.0)
+    tp1_hit = False
+    end = min(n, s + 1 + horizon)
+    for j in range(s + 1, end):
+        hi, lo = hi_a[j], lo_a[j]
+        if (lo <= sl) if sgn == 1 else (hi >= sl):
+            return (0.9 if tp1_hit else -1.0), tp1_hit
+        if not tp1_hit and ((hi >= tp1) if sgn == 1 else (lo <= tp1)):
+            tp1_hit = True
+        if tp1_hit and ((hi >= tp2) if sgn == 1 else (lo <= tp2)):
+            return 2.4, True
+    mtm = sgn * (c[end - 1] - e) / (e * sl_pct)           # unresolved: mark to market
+    return (0.9 + 0.5 * mtm if tp1_hit else mtm), tp1_hit
+
+
+def measure(d, s, side, sl_pct):
+    r = bracket_R(d, s, side, sl_pct)
+    if r is None:
+        return None
+    g, tp1 = r
+    sgn = 1 if side == "LONG" else -1
+    e = d["close"][s]
+    out = {"side": side, "g": g, "net": g - 2 * FEE_RATE / sl_pct, "tp1": 1.0 if tp1 else 0.0}
+    for h in (12, 24):
+        out[f"f{h}"] = sgn * (d["close"][s + h] - e) / (e * sl_pct) if s + h < len(d["close"]) else np.nan
+    return out
+
+
+def edge_study(data, K=20, seed=0):
+    """Do the strategy's signals beat random entries taken in the same 4h trend direction,
+    with the same side and the same stop distance? Results are in R (stop distance = 1R)."""
+    rng = np.random.default_rng(seed)
+    rows = {"SIGNAL": [], "BASELINE": []}
+    for sym, d in data.items():
+        n = len(d["close"])
+        pools = {}
+        for t in (1, -1):
+            idx = np.where(d["trend"] == t)[0]
+            pools[t] = idx[(idx >= N1 - 1) & (idx < n - 2)]
+        for ts_, sig in d["sigs"].items():
+            s = d["idx"][ts_]
+            sl_pct = abs(sig["sl"] - sig["entry"]) / sig["entry"]
+            m = measure(d, s, sig["side"], sl_pct)
+            if m is None:
+                continue
+            rows["SIGNAL"].append(m)
+            pool = pools[1 if sig["side"] == "LONG" else -1]
+            if len(pool) == 0:
+                continue
+            for j in rng.choice(pool, size=min(K, len(pool)), replace=False):
+                mb = measure(d, int(j), sig["side"], sl_pct)
+                if mb is not None:
+                    rows["BASELINE"].append(mb)
+
+    def agg(lst, key):
+        v = np.array([x[key] for x in lst], dtype=float)
+        v = v[~np.isnan(v)]
+        return (v.mean(), v.std() / np.sqrt(len(v))) if len(v) > 1 else (np.nan, np.nan)
+
+    out = ["\nEDGE STUDY (R = stop distance; gross = before fees; net = after 0.06% fees; no slippage)"]
+    for side in (None, "LONG", "SHORT"):
+        label = side or "ALL"
+        out.append(f"  [{label}]")
+        res = {}
+        for name in ("SIGNAL", "BASELINE"):
+            lst = [x for x in rows[name] if side is None or x["side"] == side]
+            res[name] = {k: agg(lst, k) for k in ("g", "net", "tp1", "f12", "f24")}
+            g, net, tp1 = res[name]["g"], res[name]["net"], res[name]["tp1"]
+            f12, f24 = res[name]["f12"], res[name]["f24"]
+            out.append(f"    {name:<9} n={len(lst):<5} gross {g[0]:+.3f}R (±{g[1]:.3f}) | net {net[0]:+.3f}R | "
+                       f"TP1 hit {tp1[0] * 100:.1f}% | fwd12h {f12[0]:+.3f}R | fwd24h {f24[0]:+.3f}R")
+        dg = res["SIGNAL"]["g"][0] - res["BASELINE"]["g"][0]
+        se = np.sqrt(res["SIGNAL"]["g"][1] ** 2 + res["BASELINE"]["g"][1] ** 2)
+        out.append(f"    signal minus baseline (gross): {dg:+.3f}R  (~{dg / se if se > 0 else float('nan'):+.1f} std errors)")
+    return out
+
+
 def main():
     data = load_data()
     if not data:
@@ -343,6 +447,9 @@ def main():
 
     lines = [f"BACKTEST | {days_total:.0f}d | {len(data)} symbols | start ${INITIAL_BALANCE:.0f} | {LEVERAGE}x | "
              f"max {MAX_OPEN} pos | fee {FEE_RATE * 100:.2f}% | slip {SLIPPAGE * 100:.2f}%"]
+    edge_lines = edge_study(data)
+    print("\n".join(edge_lines), flush=True)
+    lines.extend(edge_lines)
     for name, risk, side_only in SCENARIOS:
         r = simulate(data, timeline, risk, side_only)
         tr = r["trades"]
