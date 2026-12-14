@@ -1,6 +1,6 @@
 {
   "initial_balance": 100.0,
-  "balance": 95.5386,
+  "balance": 95.422,
   "total_trades": 2,
   "wins": 0,
   "losses": 2,
@@ -43,6 +43,45 @@
       "open_fee": 0.0766,
       "tp1_hit": false,
       "opened_at": 1797262854
+    },
+    {
+      "symbol": "LYN/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.01784,
+      "sl": 0.01731,
+      "tp1": 0.018793,
+      "tp2": 0.019429,
+      "liq": 0.01677,
+      "margin": 4.29,
+      "open_fee": 0.0386,
+      "tp1_hit": false,
+      "opened_at": 1797264066
+    },
+    {
+      "symbol": "ROBO/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.002529,
+      "sl": 0.002465,
+      "tp1": 0.002644,
+      "tp2": 0.002721,
+      "liq": 0.002377,
+      "margin": 5.03,
+      "open_fee": 0.0453,
+      "tp1_hit": false,
+      "opened_at": 1797264066
+    },
+    {
+      "symbol": "CHR/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.01136,
+      "sl": 0.010962,
+      "tp1": 0.012076,
+      "tp2": 0.012553,
+      "liq": 0.010678,
+      "margin": 3.63,
+      "open_fee": 0.0327,
+      "tp1_hit": false,
+      "opened_at": 1797264066
     }
   ],
   "closed_trades": [],
