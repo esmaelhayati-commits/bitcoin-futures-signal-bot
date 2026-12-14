@@ -38,9 +38,9 @@ SYMBOLS = [
 
 # (name, risk_pct, side_only, single_tp_R) -> single_tp_R=None uses original TP1/TP2
 SCENARIOS = [
-    ("BOTH - Split TP (risk 2%)",       0.020, None,    None),
-    ("BOTH - Single TP 2.0R (risk 2%)", 0.020, None,    2.0),
-    ("BOTH - Single TP 2.5R (risk 2%)", 0.020, None,    2.5),
+    ("BOTH - Split TP (risk 2%)",          0.020, None,    None),
+    ("BOTH - Single TP 2.0R (risk 2%)",    0.020, None,    2.0),
+    ("BOTH - Single TP 2.5R (risk 2%)",    0.020, None,    2.5),
     ("SHORT - Single TP 2.5R (risk 2.5%)", 0.025, "SHORT", 2.5),
 ]
 
@@ -242,7 +242,10 @@ def simulate(data, timeline, risk_pct, side_only, single_tp_r):
                     continue
 
                 risk_dist = abs(fill - sig["sl"])
-                tp2 = (fill + risk_dist * single_tp_r) if is_long else (fill - risk_dist * single_tp_r) if single_tp_r else sig["tp2"]
+                if single_tp_r is not None:
+                    tp2 = (fill + risk_dist * single_tp_r) if is_long else (fill - risk_dist * single_tp_r)
+                else:
+                    tp2 = sig["tp2"]
 
                 balance = round(balance - fee, 4)
                 open_pos.append({
