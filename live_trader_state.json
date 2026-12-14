@@ -1,8 +1,8 @@
 {
   "initial_balance": 100.0,
-  "balance": 82.4779,
-  "total_trades": 9,
-  "wins": 0,
+  "balance": 85.4405,
+  "total_trades": 10,
+  "wins": 1,
   "losses": 9,
   "open_positions": [
     {
@@ -17,19 +17,6 @@
       "open_fee": 0.0652,
       "tp1_hit": false,
       "opened_at": 1797257006
-    },
-    {
-      "symbol": "FIL/USDT:USDT",
-      "side": "SHORT",
-      "entry": 0.4042,
-      "sl": 0.4042,
-      "tp1": 0.390447,
-      "tp2": 0.381278,
-      "liq": 0.428452,
-      "margin": 3.52,
-      "open_fee": 0.0634,
-      "tp1_hit": true,
-      "opened_at": 1797260471
     },
     {
       "symbol": "IOTA/USDT:USDT",
