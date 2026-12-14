@@ -1,9 +1,9 @@
 {
   "initial_balance": 100.0,
-  "balance": 91.7606,
-  "total_trades": 3,
+  "balance": 89.8958,
+  "total_trades": 4,
   "wins": 0,
-  "losses": 3,
+  "losses": 4,
   "open_positions": [
     {
       "symbol": "KAVA/USDT:USDT",
@@ -69,19 +69,6 @@
       "open_fee": 0.0453,
       "tp1_hit": false,
       "opened_at": 1797264066
-    },
-    {
-      "symbol": "SCR/USDT:USDT",
-      "side": "LONG",
-      "entry": 0.01559,
-      "sl": 0.015044,
-      "tp1": 0.016572,
-      "tp2": 0.017227,
-      "liq": 0.014655,
-      "margin": 3.49,
-      "open_fee": 0.0314,
-      "tp1_hit": false,
-      "opened_at": 1797264648
     }
   ],
   "closed_trades": [],
