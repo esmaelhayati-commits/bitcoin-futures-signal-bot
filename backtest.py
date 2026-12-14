@@ -1,21 +1,20 @@
 """
-backtest_v2.py - corrected backtest for the Fibo + Divergence (1h / 4h trend) strategy.
+backtest.py - backtest of the REAL bot strategy.
 
-What is fixed compared to the old backtest.py:
-  1. All symbols are simulated TOGETHER on one shared timeline and one shared balance
-     (max open positions, 4h cooldown and margin cap behave exactly like bot.py).
-  2. The 4h trend filter only uses CLOSED 4h candles (no look-ahead).
-  3. The candle right after entry is checked for SL/TP (old code skipped it).
-  4. Intrabar order is pessimistic: SL is checked before TP; breakeven stop after TP1
-     only becomes active from the NEXT candle.
-  5. Gap-aware stop fills + slippage on entry and stop exits.
-  6. Exit types are counted separately (SL / stop after TP1 / TP2 / LIQ); "win" means net PnL > 0.
-  7. Results are split into in-sample and out-of-sample (last OOS_DAYS days).
-  8. Drawdown is measured on mark-to-market equity, not only on closed trades.
-  9. Data errors are printed (no silent `except: break`), gaps are reported.
+It imports analyze_fibo_strategy / LEVERAGE from strategy.py, so the signal logic is
+exactly the code the bot runs. The input given to the strategy mirrors bot.py:
+  - last 230 x 1h candles (the last one is a placeholder for the still-forming candle)
+  - last 70 x 4h candles (the last one is a placeholder for the still-forming candle)
+so the 4h EMA50 is warmed up on the same 70 candles as in live.
 
-Run:    python backtest_v2.py
-Smoke:  python backtest_v2.py --synthetic     (random data, only checks that the code runs)
+Portfolio rules mirror bot.py: shared balance, max 3 open positions, 4h cooldown per symbol,
+4% risk, margin cap 45% of free balance, fee 0.06%, TP1 closes half and moves SL to entry.
+
+Pessimistic assumptions: SL is checked before TP inside a candle, the breakeven stop after
+TP1 is active from the NEXT candle, stop exits are gap-aware and pay slippage.
+
+Run:    python backtest.py
+Smoke:  python backtest.py --synthetic    (random data, only checks that the code runs)
 """
 import os
 import sys
@@ -25,23 +24,25 @@ from collections import Counter
 import numpy as np
 import pandas as pd
 
+from strategy import analyze_fibo_strategy, LEVERAGE
+
 # ============================ CONFIG ============================
 INITIAL_BALANCE = 100.0
-LEVERAGE = 15              # must equal LEVERAGE in strategy.py (liq distance depends on it)
 FEE_RATE = 0.0006
-SLIPPAGE = 0.0003          # applied on entry fill and on stop-loss exits
-RISK_PCT = 0.04
+SLIPPAGE = 0.0003          # on entry fill and on stop-loss exits
 MAX_OPEN = 3
-MARGIN_CAP = 0.45          # max share of free balance used as margin for one trade
+MARGIN_CAP = 0.45
 COOLDOWN_MS = 4 * 3600 * 1000
 
 DAYS = int(os.getenv("BT_DAYS", "180"))
 OOS_DAYS = int(os.getenv("BT_OOS_DAYS", "30"))
-WARMUP_1H = 215            # skip first candles of each symbol (indicator warm-up)
-HTF_MIN = 250              # min closed 4h candles before the trend filter is trusted
+
+N1 = 229                   # closed 1h candles given to the strategy (+1 forming = 230, like bot.py)
+N4 = 69                    # closed 4h candles given to the strategy (+1 forming = 70, like bot.py)
 
 H1 = 3600 * 1000
 H4 = 4 * H1
+COLS = ["timestamp", "open", "high", "low", "close", "volume"]
 
 SYMBOLS = [
     "BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "XRP/USDT:USDT",
@@ -49,12 +50,12 @@ SYMBOLS = [
     "SUI/USDT:USDT", "NEAR/USDT:USDT",
 ]
 
-# name, flexible divergence, 4h EMA column for trend
+# name, risk per trade, side filter (None = both)
 SCENARIOS = [
-    ("A: base (strict, 4h EMA50)",          False, "ema50"),
-    ("B: flexible divergence, EMA50",       True,  "ema50"),
-    ("C: strict, 4h EMA200",                False, "ema200"),
-    ("D: flexible divergence, EMA200",      True,  "ema200"),
+    ("BOT as is (risk 4%)", 0.04, None),
+    ("BOT, risk 2%",        0.02, None),
+    ("BOT, LONG only",      0.04, "LONG"),
+    ("BOT, SHORT only",     0.04, "SHORT"),
 ]
 
 SYNTHETIC = "--synthetic" in sys.argv
@@ -87,10 +88,9 @@ def fetch_ohlcv_days(ex, symbol, tf, days):
         if batch[-1][0] >= now - tf_ms:
             break
         time.sleep(0.1)
-    df = pd.DataFrame(rows, columns=["timestamp", "open", "high", "low", "close", "volume"])
+    df = pd.DataFrame(rows, columns=COLS)
     df = df.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
-    # drop the candle that is still forming
-    if len(df) and df["timestamp"].iloc[-1] + tf_ms > now:
+    if len(df) and df["timestamp"].iloc[-1] + tf_ms > now:   # drop the forming candle
         df = df.iloc[:-1].reset_index(drop=True)
     return df
 
@@ -98,54 +98,42 @@ def fetch_ohlcv_days(ex, symbol, tf, days):
 def synthetic_df(tf_ms, n, seed, start_ts):
     rng = np.random.default_rng(seed)
     vol = 0.006 if tf_ms == H1 else 0.012
-    ret = rng.normal(0, vol, n)
-    close = 100 * np.exp(np.cumsum(ret))
+    close = 100 * np.exp(np.cumsum(rng.normal(0, vol, n)))
     open_ = np.concatenate([[100.0], close[:-1]])
     wick = np.abs(rng.normal(0, vol * 0.6, n))
-    high = np.maximum(open_, close) * (1 + wick)
-    low = np.minimum(open_, close) * (1 - wick)
-    ts = start_ts + np.arange(n) * tf_ms
-    return pd.DataFrame({"timestamp": ts, "open": open_, "high": high, "low": low,
-                         "close": close, "volume": 1.0})
+    return pd.DataFrame({
+        "timestamp": start_ts + np.arange(n) * tf_ms, "open": open_,
+        "high": np.maximum(open_, close) * (1 + wick),
+        "low": np.minimum(open_, close) * (1 - wick),
+        "close": close, "volume": 1.0})
 
 
-def add_indicators(df):
-    df = df.copy()
-    delta = df["close"].diff()
-    gain = delta.where(delta > 0, 0).rolling(14).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(14).mean()
-    df["rsi"] = 100 - (100 / (1 + gain / loss))
-    ema12 = df["close"].ewm(span=12, adjust=False).mean()
-    ema26 = df["close"].ewm(span=26, adjust=False).mean()
-    df["macd"] = ema12 - ema26
-    df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
-    df["ema200"] = df["close"].ewm(span=200, adjust=False).mean()
-    df["bull_ob"] = df["low"].rolling(40).min()
-    df["bear_ob"] = df["high"].rolling(40).max()
-    return df
+def make_df(a, lo, hi, step):
+    """Closed candles a[lo:hi] plus one placeholder 'forming' candle (flat at the last close),
+    so the strategy (which reads iloc[-2]) sees what it sees live, without any future data."""
+    block = a[lo:hi]
+    last = block[-1]
+    c = last[4]
+    dummy = np.array([[last[0] + step, c, c, c, c, 0.0]])
+    return pd.DataFrame(np.vstack([block, dummy]), columns=COLS)
 
 
-def to_arrays(df):
-    d = {c: df[c].to_numpy(dtype=float) for c in
-         ["open", "high", "low", "close", "rsi", "macd", "ema50", "ema200", "bull_ob", "bear_ob"]}
-    d["ts"] = df["timestamp"].to_numpy(dtype=np.int64)
-    d["idx"] = {int(t): i for i, t in enumerate(d["ts"])}
-    return d
-
-
-def build_trend(d1, d4, col):
-    """+1 = UP, -1 = DOWN, 0 = unknown. Uses only 4h candles that are CLOSED
-    at the moment the 1h candle closes."""
-    close_times = d4["ts"] + H4
-    idx = np.searchsorted(close_times, d1["ts"] + H1, side="right") - 1
-    ok = idx >= HTF_MIN
-    safe = np.clip(idx, 0, None)
-    c = d4["close"][safe]
-    e = d4[col][safe]
-    trend = np.zeros(len(d1["ts"]), dtype=int)
-    trend[ok & (c > e)] = 1
-    trend[ok & (c <= e)] = -1
-    return trend
+def compute_signals(a1, a4):
+    """Run the real strategy once per closed 1h candle. Signals do not depend on the
+    portfolio, so they are computed once and reused by every scenario."""
+    close_times4 = a4[:, 0] + H4
+    sigs = {}
+    for s in range(N1 - 1, len(a1)):
+        T = a1[s, 0] + H1                                   # moment candle s closes
+        m = int(np.searchsorted(close_times4, T, side="right"))   # closed 4h candles at T
+        if m < N4:
+            continue
+        df1 = make_df(a1, s + 1 - N1, s + 1, H1)
+        df4 = make_df(a4, m - N4, m, H4)
+        sig = analyze_fibo_strategy(df1, df4)
+        if sig:
+            sigs[int(a1[s, 0])] = sig
+    return sigs
 
 
 def load_data():
@@ -154,89 +142,40 @@ def load_data():
         import ccxt
         ex = ccxt.xt({"enableRateLimit": True, "options": {"defaultType": "swap"}})
     data = {}
-    print(f"Fetching {DAYS}d of 1h and 4h data for {len(SYMBOLS)} symbols...", flush=True)
+    print(f"Fetching {DAYS}d of 1h/4h data for {len(SYMBOLS)} symbols...", flush=True)
+    t0 = time.time()
     for k, sym in enumerate(SYMBOLS):
         if SYNTHETIC:
             now = int(time.time() * 1000) // H4 * H4
-            n1 = (DAYS + 12) * 24
-            n4 = (DAYS + 70) * 6
+            n1, n4 = (DAYS + 12) * 24, (DAYS + 20) * 6
             df1 = synthetic_df(H1, n1, k, now - n1 * H1)
             df4 = synthetic_df(H4, n4, 100 + k, now - n4 * H4)
         else:
             df1 = fetch_ohlcv_days(ex, sym, "1h", DAYS + 12)
-            df4 = fetch_ohlcv_days(ex, sym, "4h", DAYS + 70)
-        if len(df1) < WARMUP_1H + 50 or len(df4) < HTF_MIN + 10:
+            df4 = fetch_ohlcv_days(ex, sym, "4h", DAYS + 20)
+        if len(df1) < N1 + 50 or len(df4) < N4 + 10:
             print(f"  {sym}: not enough data (1h={len(df1)}, 4h={len(df4)}) -> skipped", flush=True)
             continue
         gaps1 = int((np.diff(df1["timestamp"].to_numpy()) != H1).sum())
         gaps4 = int((np.diff(df4["timestamp"].to_numpy()) != H4).sum())
-        print(f"  {sym}: 1h={len(df1)} (gaps {gaps1}) | 4h={len(df4)} (gaps {gaps4})", flush=True)
-        d1 = to_arrays(add_indicators(df1))
-        d4 = to_arrays(add_indicators(df4))
-        d1["trend_ema50"] = build_trend(d1, d4, "ema50")
-        d1["trend_ema200"] = build_trend(d1, d4, "ema200")
-        data[sym] = d1
+        a1 = df1[COLS].to_numpy(dtype=float)
+        a4 = df4[COLS].to_numpy(dtype=float)
+        sigs = compute_signals(a1, a4)
+        nl = sum(1 for x in sigs.values() if x["side"] == "LONG")
+        print(f"  {sym}: 1h={len(df1)} (gaps {gaps1}) | 4h={len(df4)} (gaps {gaps4}) | "
+              f"signals: {nl} LONG / {len(sigs) - nl} SHORT", flush=True)
+        ts = a1[:, 0].astype(np.int64)
+        data[sym] = {"ts": ts, "open": a1[:, 1], "high": a1[:, 2], "low": a1[:, 3], "close": a1[:, 4],
+                     "idx": {int(t): i for i, t in enumerate(ts)}, "sigs": sigs}
+    print(f"Data + signals ready in {time.time() - t0:.0f}s", flush=True)
     return data
 
 
-# ============================ SIGNAL ============================
-def signal_at(d, s, trend, flexible):
-    """Same rules as check_1h_signal in the old backtest.
-    s = index of the just-CLOSED 1h candle (the signal candle). Entry = its close."""
-    n_win = 38 if flexible else 33
-    lo_i = s - n_win
-    if lo_i < 0:
-        return None
-    wh = d["high"][lo_i:s]
-    wl = d["low"][lo_i:s]
-    highest, lowest = wh.max(), wl.min()
-    diff = highest - lowest
-    if diff == 0 or (diff / lowest) < (0.018 if flexible else 0.020):
-        return None
-
-    liq_dist = (1 / LEVERAGE) * 0.90
-    fib_level = 0.500 if flexible else 0.618
-    div_tol = 0.990 if flexible else 0.996
-    c_o, c_h, c_l, c_c = d["open"][s], d["high"][s], d["low"][s], d["close"][s]
-
-    if trend == "DOWN":
-        fib_zone = lowest + diff * fib_level
-        in_zone = (c_h >= fib_zone) and (c_h >= d["bear_ob"][s] * 0.988)
-        p = lo_i + int(np.argmax(wh))
-        div = (c_h >= d["high"][p] * div_tol and d["rsi"][s] < d["rsi"][p]
-               and d["macd"][s] < d["macd"][p] and c_c < c_o)
-        if in_zone and div:
-            entry = c_c
-            sl_dist = max(0.010, min((highest * 1.003 - entry) / entry, 0.025))
-            sl = entry * (1 + sl_dist)
-            risk = sl - entry
-            return {"side": "SHORT", "entry": entry, "sl": sl,
-                    "tp1": entry - risk * 1.8, "tp2": entry - risk * 3.0,
-                    "liq": entry * (1 + liq_dist)}
-
-    if trend == "UP":
-        fib_zone = highest - diff * fib_level
-        in_zone = (c_l <= fib_zone) and (c_l <= d["bull_ob"][s] * 1.012)
-        p = lo_i + int(np.argmin(wl))
-        div = (c_l <= d["low"][p] * (2 - div_tol) and d["rsi"][s] > d["rsi"][p]
-               and d["macd"][s] > d["macd"][p] and c_c > c_o)
-        if in_zone and div:
-            entry = c_c
-            sl_dist = max(0.010, min((entry - lowest * 0.997) / entry, 0.025))
-            sl = entry * (1 - sl_dist)
-            risk = entry - sl
-            return {"side": "LONG", "entry": entry, "sl": sl,
-                    "tp1": entry + risk * 1.8, "tp2": entry + risk * 3.0,
-                    "liq": entry * (1 - liq_dist)}
-    return None
-
-
 # ============================ SIMULATION ============================
-def simulate(data, timeline, flexible, ema_col, risk_pct):
+def simulate(data, timeline, risk_pct, side_only):
     balance = INITIAL_BALANCE
     open_pos, trades, last_open = [], [], {}
     peak, max_dd = balance, 0.0
-    trend_key = "trend_" + ema_col
 
     for t in timeline:
         # ---------- 1) manage open positions on candle t ----------
@@ -289,7 +228,7 @@ def simulate(data, timeline, flexible, ema_col, risk_pct):
                            "reason": reason, "net": net, "r": net / p["risk_amt"]})
         open_pos = still
 
-        # ---------- 2) look for new signals on the candle that just closed ----------
+        # ---------- 2) new signals on the candle that just closed ----------
         free = balance - sum(p["margin"] for p in open_pos)
         if len(open_pos) < MAX_OPEN and free > 5.0:
             for sym in SYMBOLS:
@@ -298,18 +237,12 @@ def simulate(data, timeline, flexible, ema_col, risk_pct):
                 d = data.get(sym)
                 if d is None:
                     continue
-                j = d["idx"].get(t)
-                if j is None or j < WARMUP_1H:
+                sig = d["sigs"].get(t)
+                if not sig or (side_only and sig["side"] != side_only):
                     continue
                 if any(p["sym"] == sym for p in open_pos):
                     continue
                 if t - last_open.get(sym, -10 ** 18) < COOLDOWN_MS:
-                    continue
-                tr = d[trend_key][j]
-                if tr == 0:
-                    continue
-                sig = signal_at(d, j, "UP" if tr == 1 else "DOWN", flexible)
-                if not sig:
                     continue
 
                 is_long = sig["side"] == "LONG"
@@ -360,17 +293,11 @@ def stats(trades):
         return None
     nets = np.array([x["net"] for x in trades])
     rs = np.array([x["r"] for x in trades])
-    gross_win = nets[nets > 0].sum()
-    gross_loss = -nets[nets < 0].sum()
+    gw, gl = nets[nets > 0].sum(), -nets[nets < 0].sum()
     c = Counter(x["reason"] for x in trades)
-    return {
-        "n": n,
-        "win": (nets > 0).mean() * 100,
-        "avg_r": rs.mean(),
-        "sum_r": rs.sum(),
-        "pf": (gross_win / gross_loss) if gross_loss > 0 else float("inf"),
-        "sl": c["SL"], "be": c["STOP_AFTER_TP1"], "tp2": c["TP2"], "liq": c["LIQ"],
-    }
+    return {"n": n, "win": (nets > 0).mean() * 100, "avg_r": rs.mean(), "sum_r": rs.sum(),
+            "pf": (gw / gl) if gl > 0 else float("inf"),
+            "sl": c["SL"], "be": c["STOP_AFTER_TP1"], "tp2": c["TP2"], "liq": c["LIQ"]}
 
 
 def fmt(label, s):
@@ -408,24 +335,23 @@ def main():
         print("No data loaded.")
         return
 
-    timeline = np.unique(np.concatenate([d["ts"][WARMUP_1H:] for d in data.values()]))
+    timeline = np.unique(np.concatenate([d["ts"][N1 - 1:] for d in data.values()]))
     timeline = [int(t) for t in timeline]
     oos_ts = timeline[-1] - OOS_DAYS * 24 * H1
     days_total = (timeline[-1] - timeline[0]) / (24 * H1)
-    print(f"\nTimeline: {days_total:.0f} days, symbols: {len(data)}, "
-          f"OOS = last {OOS_DAYS} days\n", flush=True)
+    print(f"\nTimeline: {days_total:.0f} days | symbols: {len(data)} | OOS = last {OOS_DAYS} days\n", flush=True)
 
-    lines = [f"BACKTEST v2 | {days_total:.0f}d | {len(data)} symbols | start ${INITIAL_BALANCE:.0f} | "
-             f"{LEVERAGE}x | risk {RISK_PCT*100:.0f}% | max {MAX_OPEN} pos | fee {FEE_RATE*100:.2f}% | slip {SLIPPAGE*100:.2f}%"]
-    for name, flexible, ema_col in SCENARIOS:
-        r = simulate(data, timeline, flexible, ema_col, RISK_PCT)
+    lines = [f"BACKTEST | {days_total:.0f}d | {len(data)} symbols | start ${INITIAL_BALANCE:.0f} | {LEVERAGE}x | "
+             f"max {MAX_OPEN} pos | fee {FEE_RATE * 100:.2f}% | slip {SLIPPAGE * 100:.2f}%"]
+    for name, risk, side_only in SCENARIOS:
+        r = simulate(data, timeline, risk, side_only)
         tr = r["trades"]
         is_tr = [x for x in tr if x["t_open"] < oos_ts]
         oos_tr = [x for x in tr if x["t_open"] >= oos_ts]
         ret = (r["balance"] / INITIAL_BALANCE - 1) * 100
         block = [
             f"\n{name}",
-            f"  final balance ${r['balance']:.2f} ({ret:+.1f}%) | max DD (mark-to-market) {r['max_dd']:.1f}% | open at end: {r['open_left']}",
+            f"  final ${r['balance']:.2f} ({ret:+.1f}%) | max DD (mark-to-market) {r['max_dd']:.1f}% | open at end: {r['open_left']}",
             fmt("ALL", stats(tr)),
             fmt("IN-SAMPLE", stats(is_tr)),
             fmt("OOS", stats(oos_tr)),
@@ -434,13 +360,7 @@ def main():
         lines.extend(block)
         print("\n".join(block), flush=True)
 
-    report = "\n".join(lines)
-    try:
-        with open("backtest_v2_report.txt", "w") as f:
-            f.write(report)
-    except Exception:
-        pass
-    send_tg(report)
+    send_tg("\n".join(lines))
 
 
 if __name__ == "__main__":
