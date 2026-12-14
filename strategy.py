@@ -6,7 +6,15 @@ LOOKBACK = 40
 MIN_CANDLES = 210
 
 
-def calculate_rsi(series, period=14):
+def calculate_rsi_sma(series, period=14):
+    delta = series.diff()
+    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
+    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
+    rs = gain / loss
+    return 100 - (100 / (1 + rs))
+
+
+def calculate_rsi_ewm(series, period=14):
     delta = series.diff()
     gain = delta.where(delta > 0, 0).ewm(alpha=1 / period, adjust=False).mean()
     loss = (-delta.where(delta < 0, 0)).ewm(alpha=1 / period, adjust=False).mean()
@@ -65,10 +73,12 @@ def analyze_fibo_strategy(df, df_4h=None):
         return None
 
     df = df.copy()
-    df['rsi'] = calculate_rsi(df['close'], 14)
+    df['rsi_sma'] = calculate_rsi_sma(df['close'], 14)
+    df['rsi_ewm'] = calculate_rsi_ewm(df['close'], 14)
     ema12 = df['close'].ewm(span=12, adjust=False).mean()
     ema26 = df['close'].ewm(span=26, adjust=False).mean()
     df['macd'] = ema12 - ema26
+    df['bull_ob'] = df['low'].rolling(40).min()
 
     curr = df.iloc[-2]
     win = df.iloc[-LOOKBACK:-2]
@@ -77,13 +87,13 @@ def analyze_fibo_strategy(df, df_4h=None):
     lowest_price = win['low'].min()
     diff = highest_price - lowest_price
 
-    if diff == 0 or (diff / lowest_price) < 0.022:
+    if diff == 0 or (diff / lowest_price) < 0.018:
         return None
 
     div_tol = 0.990
 
-    # سناریو 1: SHORT
-    if htf_trend == 'DOWN':
+    # سناریو 1: SHORT (منطق جدید و سودده از تست دوم)
+    if htf_trend == 'DOWN' and (diff / lowest_price) >= 0.022:
         fib_levels = {
             '0.0': lowest_price,
             '0.382': lowest_price + diff * 0.382,
@@ -98,8 +108,8 @@ def analyze_fibo_strategy(df, df_4h=None):
 
         bear_div = (
             (curr['high'] >= p_candle['high'] * div_tol) and
-            (p_candle['rsi'] > 60) and
-            (curr['rsi'] < p_candle['rsi'] - 2) and
+            (p_candle['rsi_ewm'] > 60) and
+            (curr['rsi_ewm'] < p_candle['rsi_ewm'] - 2) and
             (curr['macd'] < p_candle['macd']) and
             (curr['close'] < curr['open']) and
             (curr['close'] < fib_levels['0.786'])
@@ -115,7 +125,7 @@ def analyze_fibo_strategy(df, df_4h=None):
                 **risk_data
             }
 
-    # سناریو 2: LONG
+    # سناریو 2: LONG (منطق اصلی با +4.0 std edge از تست اول + اصلاح استاپ‌لاس)
     if htf_trend == 'UP':
         fib_levels = {
             '0.0': highest_price,
@@ -126,19 +136,18 @@ def analyze_fibo_strategy(df, df_4h=None):
             '1.0': lowest_price
         }
 
+        in_demand_zone = (curr['low'] <= fib_levels['0.5']) and (curr['low'] <= curr['bull_ob'] * 1.012)
         t_idx = win['low'].idxmin()
         t_candle = df.loc[t_idx]
 
         bull_div = (
             (curr['low'] <= t_candle['low'] * (2 - div_tol)) and
-            (t_candle['rsi'] < 40) and
-            (curr['rsi'] > t_candle['rsi'] + 2) and
+            (curr['rsi_sma'] > t_candle['rsi_sma']) and
             (curr['macd'] > t_candle['macd']) and
-            (curr['close'] > curr['open']) and
-            (curr['close'] > fib_levels['0.786'])
+            (curr['close'] > curr['open'])
         )
 
-        if bull_div:
+        if in_demand_zone and bull_div:
             actual_swing_low = min(lowest_price, curr['low'])
             risk_data = calculate_risk_and_liquidation(curr['close'], 'LONG', actual_swing_low, LEVERAGE)
             return {
