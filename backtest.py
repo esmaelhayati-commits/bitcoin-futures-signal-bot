@@ -1,5 +1,5 @@
 """
-backtest.py - Testing Exit Optimization & Correlation Cap (Max 3 per side).
+backtest.py - 15m Entry + 1h Trend Filter Backtest.
 """
 import os
 import sys
@@ -15,19 +15,19 @@ from strategy import analyze_fibo_strategy, LEVERAGE
 INITIAL_BALANCE = 100.0
 FEE_RATE = 0.0006
 SLIPPAGE = 0.0003
-MAX_OPEN = 6               # حداکثر 6 پوزیشن کل (حداکثر 3 لانگ + 3 شورت)
-MAX_PER_SIDE = 3           # جلوگیری از لیکوئید/دراودان سنگین در یک کندل همبسته
+MAX_OPEN = 6
+MAX_PER_SIDE = 3
 MARGIN_CAP = 0.85
-COOLDOWN_MS = 4 * 3600 * 1000
+COOLDOWN_MS = 1 * 3600 * 1000   # 1 ساعت کول‌داون (4 کندل 15 دقیقه‌ای)
 
-DAYS = int(os.getenv("BT_DAYS", "365"))
+DAYS = int(os.getenv("BT_DAYS", "180"))      # 180 روز = بیش از 17,000 کندل 15m برای هر ارز
 OOS_DAYS = int(os.getenv("BT_OOS_DAYS", "30"))
 
-N1 = 229
-N4 = 69
+N_LTF = 229   # 15m candles
+N_HTF = 69    # 1h candles
 
-H1 = 3600 * 1000
-H4 = 4 * H1
+M15 = 15 * 60 * 1000
+H1 = 60 * 60 * 1000
 COLS = ["timestamp", "open", "high", "low", "close", "volume"]
 
 SYMBOLS = [
@@ -36,12 +36,11 @@ SYMBOLS = [
     "SUI/USDT:USDT", "NEAR/USDT:USDT",
 ]
 
-# (name, risk_pct, side_only, single_tp_R) -> single_tp_R=None uses original TP1/TP2
 SCENARIOS = [
-    ("BOTH - Split TP (risk 2%)",          0.020, None,    None),
-    ("BOTH - Single TP 2.0R (risk 2%)",    0.020, None,    2.0),
-    ("BOTH - Single TP 2.5R (risk 2%)",    0.020, None,    2.5),
-    ("SHORT - Single TP 2.5R (risk 2.5%)", 0.025, "SHORT", 2.5),
+    ("15m/1h BOTH - risk 1.5%",   0.015, None),
+    ("15m/1h BOTH - risk 2.0%",   0.020, None),
+    ("15m/1h SHORT - risk 2.0%",  0.020, "SHORT"),
+    ("15m/1h LONG - risk 2.0%",   0.020, "LONG"),
 ]
 
 SYNTHETIC = "--synthetic" in sys.argv
@@ -49,7 +48,7 @@ SYNTHETIC = "--synthetic" in sys.argv
 
 # ============================ DATA ============================
 def fetch_ohlcv_days(ex, symbol, tf, days):
-    tf_ms = H1 if tf == "1h" else H4
+    tf_ms = M15 if tf == "15m" else H1
     now = ex.milliseconds()
     since = now - days * 24 * H1
     rows, fails = [], 0
@@ -73,7 +72,7 @@ def fetch_ohlcv_days(ex, symbol, tf, days):
         since = nxt
         if batch[-1][0] >= now - tf_ms:
             break
-        time.sleep(0.1)
+        time.sleep(0.08)
     df = pd.DataFrame(rows, columns=COLS)
     df = df.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
     if len(df) and df["timestamp"].iloc[-1] + tf_ms > now:
@@ -83,7 +82,7 @@ def fetch_ohlcv_days(ex, symbol, tf, days):
 
 def synthetic_df(tf_ms, n, seed, start_ts):
     rng = np.random.default_rng(seed)
-    vol = 0.006 if tf_ms == H1 else 0.012
+    vol = 0.003 if tf_ms == M15 else 0.006
     close = 100 * np.exp(np.cumsum(rng.normal(0, vol, n)))
     open_ = np.concatenate([[100.0], close[:-1]])
     wick = np.abs(rng.normal(0, vol * 0.6, n))
@@ -102,19 +101,31 @@ def make_df(a, lo, hi, step):
     return pd.DataFrame(np.vstack([block, dummy]), columns=COLS)
 
 
-def compute_signals(a1, a4):
-    close_times4 = a4[:, 0] + H4
+def trend_array(a_ltf, a_htf):
+    close_htf = a_htf[:, 4]
+    ema = pd.Series(close_htf).ewm(span=50, adjust=False).mean().to_numpy()
+    m = np.searchsorted(a_htf[:, 0] + H1, a_ltf[:, 0] + M15, side="right")
+    last = np.clip(m - 1, 0, None)
+    tr = np.zeros(len(a_ltf), dtype=int)
+    ok = m >= 60
+    tr[ok & (close_htf[last] > ema[last])] = 1
+    tr[ok & (close_htf[last] <= ema[last])] = -1
+    return tr
+
+
+def compute_signals(a_ltf, a_htf):
+    close_times_htf = a_htf[:, 0] + H1
     sigs = {}
-    for s in range(N1 - 1, len(a1)):
-        T = a1[s, 0] + H1
-        m = int(np.searchsorted(close_times4, T, side="right"))
-        if m < N4:
+    for s in range(N_LTF - 1, len(a_ltf)):
+        T = a_ltf[s, 0] + M15
+        m = int(np.searchsorted(close_times_htf, T, side="right"))
+        if m < N_HTF:
             continue
-        df1 = make_df(a1, s + 1 - N1, s + 1, H1)
-        df4 = make_df(a4, m - N4, m, H4)
-        sig = analyze_fibo_strategy(df1, df4)
+        df_ltf = make_df(a_ltf, s + 1 - N_LTF, s + 1, M15)
+        df_htf = make_df(a_htf, m - N_HTF, m, H1)
+        sig = analyze_fibo_strategy(df_ltf, df_htf)
         if sig:
-            sigs[int(a1[s, 0])] = sig
+            sigs[int(a_ltf[s, 0])] = sig
     return sigs
 
 
@@ -124,33 +135,34 @@ def load_data():
         import ccxt
         ex = ccxt.xt({"enableRateLimit": True, "options": {"defaultType": "swap"}})
     data = {}
-    print(f"Fetching {DAYS}d of 1h/4h data for {len(SYMBOLS)} symbols...", flush=True)
+    print(f"Fetching {DAYS}d of 15m/1h data for {len(SYMBOLS)} symbols...", flush=True)
     t0 = time.time()
     for k, sym in enumerate(SYMBOLS):
         if SYNTHETIC:
-            now = int(time.time() * 1000) // H4 * H4
-            n1, n4 = (DAYS + 12) * 24, (DAYS + 20) * 6
-            df1 = synthetic_df(H1, n1, k, now - n1 * H1)
-            df4 = synthetic_df(H4, n4, 100 + k, now - n4 * H4)
+            now = int(time.time() * 1000) // H1 * H1
+            n_ltf, n_htf = (DAYS + 3) * 96, (DAYS + 5) * 24
+            df_ltf = synthetic_df(M15, n_ltf, k, now - n_ltf * M15)
+            df_htf = synthetic_df(H1, n_htf, 100 + k, now - n_htf * H1)
         else:
-            df1 = fetch_ohlcv_days(ex, sym, "1h", DAYS + 12)
-            df4 = fetch_ohlcv_days(ex, sym, "4h", DAYS + 20)
-        if len(df1) < N1 + 50 or len(df4) < N4 + 10:
+            df_ltf = fetch_ohlcv_days(ex, sym, "15m", DAYS + 3)
+            df_htf = fetch_ohlcv_days(ex, sym, "1h", DAYS + 5)
+        if len(df_ltf) < N_LTF + 50 or len(df_htf) < N_HTF + 10:
             continue
-        a1 = df1[COLS].to_numpy(dtype=float)
-        a4 = df4[COLS].to_numpy(dtype=float)
-        sigs = compute_signals(a1, a4)
+        a_ltf = df_ltf[COLS].to_numpy(dtype=float)
+        a_htf = df_htf[COLS].to_numpy(dtype=float)
+        sigs = compute_signals(a_ltf, a_htf)
         nl = sum(1 for x in sigs.values() if x["side"] == "LONG")
-        print(f"  {sym}: signals: {nl} LONG / {len(sigs) - nl} SHORT", flush=True)
-        ts = a1[:, 0].astype(np.int64)
-        data[sym] = {"ts": ts, "open": a1[:, 1], "high": a1[:, 2], "low": a1[:, 3], "close": a1[:, 4],
-                     "idx": {int(t): i for i, t in enumerate(ts)}, "sigs": sigs}
+        print(f"  {sym}: 15m={len(df_ltf)} | 1h={len(df_htf)} | signals: {nl} LONG / {len(sigs) - nl} SHORT", flush=True)
+        ts = a_ltf[:, 0].astype(np.int64)
+        data[sym] = {"ts": ts, "open": a_ltf[:, 1], "high": a_ltf[:, 2], "low": a_ltf[:, 3], "close": a_ltf[:, 4],
+                     "idx": {int(t): i for i, t in enumerate(ts)}, "sigs": sigs,
+                     "trend": trend_array(a_ltf, a_htf)}
     print(f"Data + signals ready in {time.time() - t0:.0f}s", flush=True)
     return data
 
 
 # ============================ SIMULATION ============================
-def simulate(data, timeline, risk_pct, side_only, single_tp_r):
+def simulate(data, timeline, risk_pct, side_only):
     balance = INITIAL_BALANCE
     open_pos, trades, last_open = [], [], {}
     peak, max_dd = balance, 0.0
@@ -174,24 +186,19 @@ def simulate(data, timeline, risk_pct, side_only, single_tp_r):
                 px = max(p["sl"], o) * (1 + SLIPPAGE)
                 res = (px, "LIQ" if px >= p["liq"] else ("STOP_AFTER_TP1" if p["tp1_hit"] else "SL"))
             else:
-                if single_tp_r is not None:
-                    hit_tp = (hi >= p["tp2"]) if is_long else (lo <= p["tp2"])
-                    if hit_tp:
-                        res = (p["tp2"], "TP2")
-                else:
-                    hit_tp1 = (hi >= p["tp1"]) if is_long else (lo <= p["tp1"])
-                    if (not p["tp1_hit"]) and hit_tp1:
-                        half = p["margin"] * 0.5 * LEVERAGE
-                        gain = ((p["tp1"] - p["entry"]) / p["entry"]) if is_long else ((p["entry"] - p["tp1"]) / p["entry"])
-                        pnl_h = gain * half - half * FEE_RATE
-                        balance += pnl_h
-                        p["realized"] += pnl_h
-                        p["margin"] *= 0.5
-                        p["sl"] = p["entry"]
-                        p["tp1_hit"] = True
-                    hit_tp2 = (hi >= p["tp2"]) if is_long else (lo <= p["tp2"])
-                    if p["tp1_hit"] and hit_tp2:
-                        res = (p["tp2"], "TP2")
+                hit_tp1 = (hi >= p["tp1"]) if is_long else (lo <= p["tp1"])
+                if (not p["tp1_hit"]) and hit_tp1:
+                    half = p["margin"] * 0.5 * LEVERAGE
+                    gain = ((p["tp1"] - p["entry"]) / p["entry"]) if is_long else ((p["entry"] - p["tp1"]) / p["entry"])
+                    pnl_h = gain * half - half * FEE_RATE
+                    balance += pnl_h
+                    p["realized"] += pnl_h
+                    p["margin"] *= 0.5
+                    p["sl"] = p["entry"]
+                    p["tp1_hit"] = True
+                hit_tp2 = (hi >= p["tp2"]) if is_long else (lo <= p["tp2"])
+                if p["tp1_hit"] and hit_tp2:
+                    res = (p["tp2"], "TP2")
 
             if res is None:
                 still.append(p)
@@ -241,16 +248,10 @@ def simulate(data, timeline, risk_pct, side_only, single_tp_r):
                 if free < margin + fee:
                     continue
 
-                risk_dist = abs(fill - sig["sl"])
-                if single_tp_r is not None:
-                    tp2 = (fill + risk_dist * single_tp_r) if is_long else (fill - risk_dist * single_tp_r)
-                else:
-                    tp2 = sig["tp2"]
-
                 balance = round(balance - fee, 4)
                 open_pos.append({
                     "sym": sym, "side": sig["side"], "entry": fill, "sl": sig["sl"],
-                    "tp1": sig["tp1"], "tp2": tp2, "liq": sig["liq"],
+                    "tp1": sig["tp1"], "tp2": sig["tp2"], "liq": sig["liq"],
                     "margin": margin, "open_fee": fee, "risk_amt": margin * LEVERAGE * sl_pct,
                     "tp1_hit": False, "realized": 0.0, "t_open": t,
                 })
@@ -304,20 +305,105 @@ def side_line(trades):
     return "  " + " | ".join(out)
 
 
+def bracket_R(d, s, side, sl_pct, horizon=480):
+    c, hi_a, lo_a = d["close"], d["high"], d["low"]
+    n = len(c)
+    if s + 1 >= n:
+        return None
+    sgn = 1 if side == "LONG" else -1
+    e = c[s]
+    sl = e * (1 - sgn * sl_pct)
+    tp1 = e * (1 + sgn * sl_pct * 1.8)
+    tp2 = e * (1 + sgn * sl_pct * 3.0)
+    tp1_hit = False
+    end = min(n, s + 1 + horizon)
+    for j in range(s + 1, end):
+        hi, lo = hi_a[j], lo_a[j]
+        if (lo <= sl) if sgn == 1 else (hi >= sl):
+            return (0.9 if tp1_hit else -1.0), tp1_hit
+        if not tp1_hit and ((hi >= tp1) if sgn == 1 else (lo <= tp1)):
+            tp1_hit = True
+        if tp1_hit and ((hi >= tp2) if sgn == 1 else (lo <= tp2)):
+            return 2.4, True
+    mtm = sgn * (c[end - 1] - e) / (e * sl_pct)
+    return (0.9 + 0.5 * mtm if tp1_hit else mtm), tp1_hit
+
+
+def measure(d, s, side, sl_pct):
+    r = bracket_R(d, s, side, sl_pct)
+    if r is None:
+        return None
+    g, tp1 = r
+    sgn = 1 if side == "LONG" else -1
+    e = d["close"][s]
+    out = {"side": side, "g": g, "net": g - 2 * FEE_RATE / sl_pct, "tp1": 1.0 if tp1 else 0.0}
+    for h in (16, 32):
+        out[f"f{h}"] = sgn * (d["close"][s + h] - e) / (e * sl_pct) if s + h < len(d["close"]) else np.nan
+    return out
+
+
+def edge_study(data, K=15, seed=0):
+    rng = np.random.default_rng(seed)
+    rows = {"SIGNAL": [], "BASELINE": []}
+    for sym, d in data.items():
+        n = len(d["close"])
+        pools = {}
+        for t in (1, -1):
+            idx = np.where(d["trend"] == t)[0]
+            pools[t] = idx[(idx >= N_LTF - 1) & (idx < n - 2)]
+        for ts_, sig in d["sigs"].items():
+            s = d["idx"][ts_]
+            sl_pct = abs(sig["sl"] - sig["entry"]) / sig["entry"]
+            m = measure(d, s, sig["side"], sl_pct)
+            if m is None:
+                continue
+            rows["SIGNAL"].append(m)
+            pool = pools[1 if sig["side"] == "LONG" else -1]
+            if len(pool) == 0:
+                continue
+            for j in rng.choice(pool, size=min(K, len(pool)), replace=False):
+                mb = measure(d, int(j), sig["side"], sl_pct)
+                if mb is not None:
+                    rows["BASELINE"].append(mb)
+
+    def agg(lst, key):
+        v = np.array([x[key] for x in lst], dtype=float)
+        v = v[~np.isnan(v)]
+        return (v.mean(), v.std() / np.sqrt(len(v))) if len(v) > 1 else (np.nan, np.nan)
+
+    out = ["\nEDGE STUDY 15m/1h (R = stop distance; net = after 0.06% fees)"]
+    for side in (None, "LONG", "SHORT"):
+        label = side or "ALL"
+        out.append(f"  [{label}]")
+        res = {}
+        for name in ("SIGNAL", "BASELINE"):
+            lst = [x for x in rows[name] if side is None or x["side"] == side]
+            res[name] = {k: agg(lst, k) for k in ("g", "net", "tp1", "f16", "f32")}
+            g, net, tp1 = res[name]["g"], res[name]["net"], res[name]["tp1"]
+            out.append(f"    {name:<9} n={len(lst):<5} gross {g[0]:+.3f}R (±{g[1]:.3f}) | net {net[0]:+.3f}R | "
+                       f"TP1 hit {tp1[0] * 100:.1f}%")
+        dg = res["SIGNAL"]["g"][0] - res["BASELINE"]["g"][0]
+        se = np.sqrt(res["SIGNAL"]["g"][1] ** 2 + res["BASELINE"]["g"][1] ** 2)
+        out.append(f"    signal minus baseline (gross): {dg:+.3f}R  (~{dg / se if se > 0 else float('nan'):+.1f} std errors)")
+    return out
+
+
 def main():
     data = load_data()
     if not data:
         print("No data loaded.")
         return
 
-    timeline = np.unique(np.concatenate([d["ts"][N1 - 1:] for d in data.values()]))
+    timeline = np.unique(np.concatenate([d["ts"][N_LTF - 1:] for d in data.values()]))
     timeline = [int(t) for t in timeline]
     oos_ts = timeline[-1] - OOS_DAYS * 24 * H1
     days_total = (timeline[-1] - timeline[0]) / (24 * H1)
     print(f"\nTimeline: {days_total:.0f} days | symbols: {len(data)} | OOS = last {OOS_DAYS} days\n", flush=True)
 
-    for name, risk, side_only, single_tp_r in SCENARIOS:
-        r = simulate(data, timeline, risk, side_only, single_tp_r)
+    print("\n".join(edge_study(data)), flush=True)
+
+    for name, risk, side_only in SCENARIOS:
+        r = simulate(data, timeline, risk, side_only)
         tr = r["trades"]
         is_tr = [x for x in tr if x["t_open"] < oos_ts]
         oos_tr = [x for x in tr if x["t_open"] >= oos_ts]
