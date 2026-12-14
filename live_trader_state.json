@@ -1,23 +1,10 @@
 {
   "initial_balance": 100.0,
-  "balance": 99.741,
-  "total_trades": 0,
+  "balance": 97.6607,
+  "total_trades": 1,
   "wins": 0,
-  "losses": 0,
+  "losses": 1,
   "open_positions": [
-    {
-      "symbol": "APE/USDT:USDT",
-      "side": "LONG",
-      "entry": 0.048,
-      "sl": 0.04728,
-      "tp1": 0.049296,
-      "tp2": 0.05016,
-      "liq": 0.04512,
-      "margin": 8.89,
-      "open_fee": 0.08,
-      "tp1_hit": false,
-      "opened_at": 1797257006
-    },
     {
       "symbol": "KAVA/USDT:USDT",
       "side": "SHORT",
