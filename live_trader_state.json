@@ -1,6 +1,6 @@
 {
   "initial_balance": 100.0,
-  "balance": 84.5398,
+  "balance": 84.5088,
   "total_trades": 13,
   "wins": 2,
   "losses": 11,
@@ -56,6 +56,19 @@
       "open_fee": 0.0677,
       "tp1_hit": false,
       "opened_at": 1797318064
+    },
+    {
+      "symbol": "PONS/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.1317,
+      "sl": 0.127388,
+      "tp1": 0.139461,
+      "tp2": 0.144635,
+      "liq": 0.123798,
+      "margin": 3.44,
+      "open_fee": 0.031,
+      "tp1_hit": false,
+      "opened_at": 1797325264
     }
   ],
   "closed_trades": [],
