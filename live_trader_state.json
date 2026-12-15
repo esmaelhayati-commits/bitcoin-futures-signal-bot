@@ -1,6 +1,6 @@
 {
   "initial_balance": 100.0,
-  "balance": 84.6075,
+  "balance": 84.5398,
   "total_trades": 13,
   "wins": 2,
   "losses": 11,
@@ -43,6 +43,19 @@
       "open_fee": 0.048,
       "tp1_hit": false,
       "opened_at": 1797307285
+    },
+    {
+      "symbol": "BZ/USDT:USDT",
+      "side": "SHORT",
+      "entry": 83.7,
+      "sl": 84.9555,
+      "tp1": 81.4401,
+      "tp2": 79.9335,
+      "liq": 88.722,
+      "margin": 7.52,
+      "open_fee": 0.0677,
+      "tp1_hit": false,
+      "opened_at": 1797318064
     }
   ],
   "closed_trades": [],
