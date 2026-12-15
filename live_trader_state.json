@@ -1,6 +1,6 @@
 {
   "initial_balance": 100.0,
-  "balance": 86.5084,
+  "balance": 86.4504,
   "total_trades": 12,
   "wins": 2,
   "losses": 10,
@@ -17,6 +17,19 @@
       "open_fee": 0.0652,
       "tp1_hit": false,
       "opened_at": 1797257006
+    },
+    {
+      "symbol": "AMZNX/USDT:USDT",
+      "side": "LONG",
+      "entry": 254.83,
+      "sl": 250.27488,
+      "tp1": 263.029216,
+      "tp2": 268.49536,
+      "liq": 239.5402,
+      "margin": 6.45,
+      "open_fee": 0.058,
+      "tp1_hit": false,
+      "opened_at": 1797292866
     }
   ],
   "closed_trades": [],
