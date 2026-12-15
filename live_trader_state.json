@@ -1,6 +1,6 @@
 {
   "initial_balance": 100.0,
-  "balance": 86.4504,
+  "balance": 86.4174,
   "total_trades": 12,
   "wins": 2,
   "losses": 10,
@@ -30,6 +30,19 @@
       "open_fee": 0.058,
       "tp1_hit": false,
       "opened_at": 1797292866
+    },
+    {
+      "symbol": "PI/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.05671,
+      "sl": 0.054929,
+      "tp1": 0.059915,
+      "tp2": 0.062052,
+      "liq": 0.053307,
+      "margin": 3.67,
+      "open_fee": 0.033,
+      "tp1_hit": false,
+      "opened_at": 1797300070
     }
   ],
   "closed_trades": [],
