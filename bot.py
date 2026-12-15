@@ -15,14 +15,28 @@ GUARD_FILE = "signal_guard_state.json"
 DEMO_FILE = "live_trader_state.json"
 
 INITIAL_BALANCE = 100.0
-RISK_PER_TRADE_PCT = 0.02    # 2% ریسک منطقی مطابق بک‌تست موفق
-MAX_OPEN_POSITIONS = 6       # حداکثر 6 پوزیشن کل
-MAX_PER_SIDE = 3             # حداکثر 3 پوزیشن در یک جهت (کنترل ریسک همبستگی)
-MARGIN_CAP_PCT = 0.85        # اجازه استفاده از ظرفیت مارجین اهرم 15
+RISK_PER_TRADE_PCT = 0.015   # 1.5% ریسک کنترل‌شده مطابق بک‌تست
+MAX_OPEN_POSITIONS = 4       # حداکثر 4 پوزیشن همزمان
+MARGIN_CAP_PCT = 0.85
 FEE_RATE = 0.0006
 COOLDOWN_SECONDS = 14400     # 4 ساعت کول‌داون برای هر ارز
 HEARTBEAT_SECONDS = 3600
 TIMEFRAME = "1h"
+
+# فقط سمت‌های مجاز بر اساس نتایج بک‌تست (برای فعال کردن لانگ، "LONG" را هم اضافه کنید)
+ALLOWED_SIDES = ["SHORT"]
+
+# لیست سفید 30 ارز برتر و نقدشونده کریپتو (جلوگیری از ترید روی سهام، نفت و شت‌کوین‌ها)
+WHITELIST_SYMBOLS = [
+    "BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "XRP/USDT:USDT",
+    "DOGE/USDT:USDT", "ADA/USDT:USDT", "AVAX/USDT:USDT", "LINK/USDT:USDT",
+    "SUI/USDT:USDT", "NEAR/USDT:USDT", "BNB/USDT:USDT", "TON/USDT:USDT",
+    "DOT/USDT:USDT", "TRX/USDT:USDT", "BCH/USDT:USDT", "LTC/USDT:USDT",
+    "UNI/USDT:USDT", "APT/USDT:USDT", "ATOM/USDT:USDT", "ETC/USDT:USDT",
+    "FIL/USDT:USDT", "ARB/USDT:USDT", "OP/USDT:USDT", "INJ/USDT:USDT",
+    "TIA/USDT:USDT", "SEI/USDT:USDT", "RENDER/USDT:USDT", "FET/USDT:USDT",
+    "AAVE/USDT:USDT", "PEPE/USDT:USDT"
+]
 
 
 def load_json(filepath, default_data):
@@ -89,7 +103,6 @@ def update_demo_positions(exchange, demo):
                 remaining.append(p)
                 continue
 
-            # استفاده از 2 کندل بسته شده اخیر + قیمت لحظه‌ای کندل فعلی بدون نویز شدوی باز
             closed_candles = ohlcv[-3:-1]
             curr_candle = ohlcv[-1]
             hi = max(max(c[2] for c in closed_candles), curr_candle[2])
@@ -197,7 +210,7 @@ def update_demo_positions(exchange, demo):
 
 
 def run_bot():
-    print("START XT DEMO BOT (SMC + DIV 1H/4H)", flush=True)
+    print("START XT DEMO BOT (SMC + DIV 1H/4H - WHITELIST)", flush=True)
     exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
     guard = load_json(GUARD_FILE, {})
     demo = load_json(DEMO_FILE, {
@@ -220,19 +233,9 @@ def run_bot():
 
     if free_balance > 5.0 and len(demo["open_positions"]) < MAX_OPEN_POSITIONS:
         markets = exchange.load_markets()
-        tickers = exchange.fetch_tickers()
+        symbols = [s for s in WHITELIST_SYMBOLS if s in markets and markets[s].get('active')]
 
-        # فیلتر ارزهای با حجم بالای 5 میلیون دلار و مرتب‌سازی از بیشترین حجم به کمترین
-        candidates = [
-            (s, tickers.get(s, {}).get('quoteVolume', 0) or 0)
-            for s, m in markets.items()
-            if m.get('swap') and m.get('quote') == 'USDT' and m.get('active')
-            and (tickers.get(s, {}).get('quoteVolume', 0) or 0) >= 5_000_000
-        ]
-        candidates.sort(key=lambda x: x[1], reverse=True)
-        symbols = [s for s, _ in candidates]
-
-        print(f"Scanning {len(symbols)} liquid symbols on 1h+4h...", flush=True)
+        print(f"Scanning {len(symbols)} top crypto symbols on 1h+4h...", flush=True)
         open_syms = {p["symbol"] for p in demo["open_positions"]}
 
         for sym in symbols:
@@ -251,12 +254,7 @@ def run_bot():
                 df_1h = pd.DataFrame(ohlcv_1h, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
                 df_4h = pd.DataFrame(ohlcv_4h, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
                 sig = analyze_fibo_strategy(df_1h, df_4h)
-                if sig:
-                    # کنترل سقف پوزیشن در یک جهت برای جلوگیری از ریسک همبستگی
-                    same_side_count = sum(1 for p in demo["open_positions"] if p["side"] == sig["side"])
-                    if same_side_count >= MAX_PER_SIDE:
-                        continue
-
+                if sig and sig["side"] in ALLOWED_SIDES:
                     sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
                     if sl_pct <= 0:
                         continue
