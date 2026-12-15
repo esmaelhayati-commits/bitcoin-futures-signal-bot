@@ -1,6 +1,6 @@
 {
   "initial_balance": 100.0,
-  "balance": 84.6555,
+  "balance": 84.6075,
   "total_trades": 13,
   "wins": 2,
   "losses": 11,
@@ -30,6 +30,19 @@
       "open_fee": 0.058,
       "tp1_hit": false,
       "opened_at": 1797292866
+    },
+    {
+      "symbol": "CC/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.07015,
+      "sl": 0.068664,
+      "tp1": 0.072824,
+      "tp2": 0.074607,
+      "liq": 0.065941,
+      "margin": 5.33,
+      "open_fee": 0.048,
+      "tp1_hit": false,
+      "opened_at": 1797307285
     }
   ],
   "closed_trades": [],
