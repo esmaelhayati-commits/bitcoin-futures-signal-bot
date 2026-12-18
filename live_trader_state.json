@@ -1,10 +1,24 @@
 {
   "initial_balance": 100.0,
-  "balance": 96.8821,
+  "balance": 96.8399,
   "total_trades": 2,
   "wins": 0,
   "losses": 2,
-  "open_positions": [],
+  "open_positions": [
+    {
+      "symbol": "BTC/USDT:USDT",
+      "side": "SHORT",
+      "entry": 45708.3,
+      "sl": 46652.1652,
+      "tp1": 44009.34264,
+      "tp2": 42876.7044,
+      "liq": 48450.798,
+      "margin": 4.69,
+      "open_fee": 0.0422,
+      "tp1_hit": false,
+      "opened_at": 1797634885
+    }
+  ],
   "closed_trades": [],
   "cooldowns": {}
 }
