@@ -20,7 +20,7 @@ MAX_PER_SIDE = 3
 MARGIN_CAP = 0.85
 COOLDOWN_MS = 1 * 3600 * 1000   # 1 ساعت کول‌داون (4 کندل 15 دقیقه‌ای)
 
-DAYS = int(os.getenv("BT_DAYS", "180"))      # 180 روز = بیش از 17,000 کندل 15m برای هر ارز
+DAYS = int(os.getenv("BT_DAYS", "90"))       # 90 روز = حدود 8,640 کندل 15m برای هر ارز
 OOS_DAYS = int(os.getenv("BT_OOS_DAYS", "30"))
 
 N_LTF = 229   # 15m candles
@@ -213,8 +213,11 @@ def simulate(data, timeline, risk_pct, side_only):
                 pnl = gain * rn - rn * FEE_RATE
             balance += pnl
             net = p["realized"] + pnl - p["open_fee"]
-            trades.append({"sym": p["sym"], "side": p["side"], "t_open": p["t_open"], "t_close": t,
-                           "reason": reason, "net": net, "r": net / p["risk_amt"]})
+            trades.append({
+                "sym": p["sym"], "side": p["side"], "strategy": p["strategy"],
+                "t_open": p["t_open"], "t_close": t,
+                "reason": reason, "net": net, "r": net / p["risk_amt"]
+            })
         open_pos = still
 
         free = balance - sum(p["margin"] for p in open_pos)
@@ -250,7 +253,8 @@ def simulate(data, timeline, risk_pct, side_only):
 
                 balance = round(balance - fee, 4)
                 open_pos.append({
-                    "sym": sym, "side": sig["side"], "entry": fill, "sl": sig["sl"],
+                    "sym": sym, "side": sig["side"], "strategy": sig.get("strategy", "UNKNOWN"),
+                    "entry": fill, "sl": sig["sl"],
                     "tp1": sig["tp1"], "tp2": sig["tp2"], "liq": sig["liq"],
                     "margin": margin, "open_fee": fee, "risk_amt": margin * LEVERAGE * sl_pct,
                     "tp1_hit": False, "realized": 0.0, "t_open": t,
@@ -303,6 +307,15 @@ def side_line(trades):
         sub = [x for x in trades if x["side"] == side]
         out.append(f"{side}: n={len(sub)} sumR={sum(x['r'] for x in sub):+.1f}")
     return "  " + " | ".join(out)
+
+
+def strategy_line(trades):
+    out = []
+    for st in sorted({x["strategy"] for x in trades}):
+        sub = [x for x in trades if x["strategy"] == st]
+        win = (np.array([x["net"] for x in sub]) > 0).mean() * 100
+        out.append(f"{st}: n={len(sub)} win={win:.1f}% sumR={sum(x['r'] for x in sub):+.1f}")
+    return "  " + " | ".join(out) if out else "  no strategy data"
 
 
 def bracket_R(d, s, side, sl_pct, horizon=480):
@@ -415,6 +428,7 @@ def main():
             fmt("IN-SAMPLE", stats(is_tr)),
             fmt("OOS", stats(oos_tr)),
             side_line(tr),
+            strategy_line(tr),
         ]
         print("\n".join(block), flush=True)
 
