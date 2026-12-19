@@ -6,14 +6,6 @@ LOOKBACK = 40
 MIN_CANDLES = 210
 
 
-def calculate_rsi_sma(series, period=14):
-    delta = series.diff()
-    gain = (delta.where(delta > 0, 0)).rolling(window=period).mean()
-    loss = (-delta.where(delta < 0, 0)).rolling(window=period).mean()
-    rs = gain / loss.replace(0, np.nan)
-    return 100 - (100 / (1 + rs))
-
-
 def calculate_rsi_ewm(series, period=14):
     delta = series.diff()
     gain = delta.where(delta > 0, 0).ewm(alpha=1 / period, adjust=False).mean()
@@ -111,14 +103,11 @@ def _make_fib_levels(highest_price, lowest_price, side):
 
 def analyze_fibo_strategy(df, df_4h=None):
     """
-    سیستم ۳ لایه با فیلتر رژیم ADX:
-    - ADX >= 23: استراتژی‌های رونددار (1. پولبک به EMA50 + کندل تایید | 2. شکست ساختار BOS + RSI)
-    - ADX < 20 : استراتژی رنج (3. بازگشت به میانگین با بولینگر باند + RSI)
+    استراتژی خالص BOS + RSI با فیلتر روند تایم‌فریم بالاتر و فیلتر رژیم ADX >= 23
     """
     if len(df) < MIN_CANDLES:
         return None
 
-    # فیلتر روند تایم‌فریم بالاتر (1h در backtest.py و 4h در bot.py)
     if df_4h is not None and len(df_4h) >= 55:
         df_4h = df_4h.copy()
         df_4h['ema50'] = df_4h['close'].ewm(span=50, adjust=False).mean()
@@ -128,20 +117,11 @@ def analyze_fibo_strategy(df, df_4h=None):
         return None
 
     df = df.copy()
-    df['ema50'] = df['close'].ewm(span=50, adjust=False).mean()
-    df['ema200'] = df['close'].ewm(span=200, adjust=False).mean()
     df['rsi'] = calculate_rsi_ewm(df['close'], 14)
     df['atr'] = calculate_atr(df, 14)
     df['adx'] = calculate_adx(df, 14)
 
-    # بولینگر باند (20, 2) برای استراتژی رنج
-    df['bb_mid'] = df['close'].rolling(20).mean()
-    df['bb_std'] = df['close'].rolling(20).std()
-    df['bb_upper'] = df['bb_mid'] + 2.0 * df['bb_std']
-    df['bb_lower'] = df['bb_mid'] - 2.0 * df['bb_std']
-
     curr = df.iloc[-2]
-    prev = df.iloc[-3]
     win = df.iloc[-LOOKBACK:-2]
 
     atr = curr['atr']
@@ -149,110 +129,39 @@ def analyze_fibo_strategy(df, df_4h=None):
     if pd.isna(atr) or pd.isna(adx) or atr == 0:
         return None
 
+    if adx < 23:
+        return None
+
     highest_price = win['high'].max()
     lowest_price = win['low'].min()
     if highest_price - lowest_price == 0:
         return None
-
-    # الگوهای کندلی (Engulfing & Pinbar) روی کندل بسته‌شده curr
-    body = abs(curr['close'] - curr['open'])
-    lower_wick = min(curr['open'], curr['close']) - curr['low']
-    upper_wick = curr['high'] - max(curr['open'], curr['close'])
-
-    bull_engulf = (
-        prev['close'] < prev['open'] and
-        curr['close'] > curr['open'] and
-        curr['close'] >= prev['open'] and
-        curr['open'] <= prev['close']
-    )
-    bear_engulf = (
-        prev['close'] > prev['open'] and
-        curr['close'] < curr['open'] and
-        curr['close'] <= prev['open'] and
-        curr['open'] >= prev['close']
-    )
-    bull_pin = (body > 0) and (lower_wick > body * 2.0) and (upper_wick < body)
-    bear_pin = (body > 0) and (upper_wick > body * 2.0) and (lower_wick < body)
 
     # پیوت‌های اخیر بدون نگاه به آینده برای BOS (۲۰ کندل قبل از curr)
     pivot_win = df.iloc[-23:-3]
     swing_high = pivot_win['high'].max()
     swing_low = pivot_win['low'].min()
 
-    # ==========================================================
-    # لایه ۱ و ۲: رژیم رونددار (ADX >= 23)
-    # ==========================================================
-    if adx >= 23:
-        zone = 0.35 * atr
+    # شکست ساختار صعودی (BOS) + RSI
+    if htf_trend == 'UP' and curr['close'] > swing_high and (50 < curr['rsi'] < 72):
+        risk_data = calculate_risk_and_liquidation(curr['close'], 'LONG', swing_high - atr, LEVERAGE)
+        return {
+            'side': 'LONG',
+            'strategy': 'BOS_RSI',
+            'entry': round(curr['close'], 6),
+            'fib_levels': _make_fib_levels(highest_price, lowest_price, 'LONG'),
+            **risk_data
+        }
 
-        # --- استراتژی 1: پولبک به EMA50 با تایید کندلی ---
-        if htf_trend == 'UP' and curr['close'] > curr['ema200'] and curr['ema50'] > curr['ema200']:
-            touched_ema = (curr['low'] <= curr['ema50'] + zone) and (curr['close'] >= curr['ema50'] - zone)
-            if touched_ema and (bull_engulf or bull_pin):
-                risk_data = calculate_risk_and_liquidation(curr['close'], 'LONG', curr['low'], LEVERAGE)
-                return {
-                    'side': 'LONG',
-                    'strategy': 'EMA_Pullback',
-                    'entry': round(curr['close'], 6),
-                    'fib_levels': _make_fib_levels(highest_price, lowest_price, 'LONG'),
-                    **risk_data
-                }
-
-        if htf_trend == 'DOWN' and curr['close'] < curr['ema200'] and curr['ema50'] < curr['ema200']:
-            touched_ema = (curr['high'] >= curr['ema50'] - zone) and (curr['close'] <= curr['ema50'] + zone)
-            if touched_ema and (bear_engulf or bear_pin):
-                risk_data = calculate_risk_and_liquidation(curr['close'], 'SHORT', curr['high'], LEVERAGE)
-                return {
-                    'side': 'SHORT',
-                    'strategy': 'EMA_Pullback',
-                    'entry': round(curr['close'], 6),
-                    'fib_levels': _make_fib_levels(highest_price, lowest_price, 'SHORT'),
-                    **risk_data
-                }
-
-        # --- استراتژی 2: شکست ساختار (BOS) + RSI ---
-        if htf_trend == 'UP' and curr['close'] > swing_high and (50 < curr['rsi'] < 72):
-            risk_data = calculate_risk_and_liquidation(curr['close'], 'LONG', swing_high - atr, LEVERAGE)
-            return {
-                'side': 'LONG',
-                'strategy': 'BOS_RSI',
-                'entry': round(curr['close'], 6),
-                'fib_levels': _make_fib_levels(highest_price, lowest_price, 'LONG'),
-                **risk_data
-            }
-
-        if htf_trend == 'DOWN' and curr['close'] < swing_low and (28 < curr['rsi'] < 50):
-            risk_data = calculate_risk_and_liquidation(curr['close'], 'SHORT', swing_low + atr, LEVERAGE)
-            return {
-                'side': 'SHORT',
-                'strategy': 'BOS_RSI',
-                'entry': round(curr['close'], 6),
-                'fib_levels': _make_fib_levels(highest_price, lowest_price, 'SHORT'),
-                **risk_data
-            }
-
-    # ==========================================================
-    # لایه ۳: رژیم رنج و بازگشت به میانگین (ADX < 20)
-    # ==========================================================
-    elif adx < 20:
-        if curr['low'] <= curr['bb_lower'] and curr['rsi'] < 35 and curr['close'] > curr['open']:
-            risk_data = calculate_risk_and_liquidation(curr['close'], 'LONG', curr['low'], LEVERAGE)
-            return {
-                'side': 'LONG',
-                'strategy': 'Mean_Reversion',
-                'entry': round(curr['close'], 6),
-                'fib_levels': _make_fib_levels(highest_price, lowest_price, 'LONG'),
-                **risk_data
-            }
-
-        if curr['high'] >= curr['bb_upper'] and curr['rsi'] > 65 and curr['close'] < curr['open']:
-            risk_data = calculate_risk_and_liquidation(curr['close'], 'SHORT', curr['high'], LEVERAGE)
-            return {
-                'side': 'SHORT',
-                'strategy': 'Mean_Reversion',
-                'entry': round(curr['close'], 6),
-                'fib_levels': _make_fib_levels(highest_price, lowest_price, 'SHORT'),
-                **risk_data
-            }
+    # شکست ساختار نزولی (BOS) + RSI
+    if htf_trend == 'DOWN' and curr['close'] < swing_low and (28 < curr['rsi'] < 50):
+        risk_data = calculate_risk_and_liquidation(curr['close'], 'SHORT', swing_low + atr, LEVERAGE)
+        return {
+            'side': 'SHORT',
+            'strategy': 'BOS_RSI',
+            'entry': round(curr['close'], 6),
+            'fib_levels': _make_fib_levels(highest_price, lowest_price, 'SHORT'),
+            **risk_data
+        }
 
     return None
