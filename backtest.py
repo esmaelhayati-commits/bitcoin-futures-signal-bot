@@ -20,7 +20,7 @@ MAX_PER_SIDE = 3
 MARGIN_CAP = 0.85
 COOLDOWN_MS = 1 * 3600 * 1000   # 1 ساعت کول‌داون (4 کندل 15 دقیقه‌ای)
 
-DAYS = int(os.getenv("BT_DAYS", "90"))       # 90 روز = حدود 8,640 کندل 15m برای هر ارز
+DAYS = int(os.getenv("BT_DAYS", "180"))      # 180 روز = حدود 17,280 کندل 15m برای هر ارز
 OOS_DAYS = int(os.getenv("BT_OOS_DAYS", "30"))
 
 N_LTF = 229   # 15m candles
