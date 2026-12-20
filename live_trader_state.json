@@ -1,24 +1,10 @@
 {
   "initial_balance": 100.0,
-  "balance": 99.9902,
-  "total_trades": 0,
+  "balance": 99.4826,
+  "total_trades": 1,
   "wins": 0,
-  "losses": 0,
-  "open_positions": [
-    {
-      "symbol": "ARB/USDT:USDT",
-      "side": "LONG",
-      "entry": 0.11666,
-      "sl": 0.113108,
-      "tp1": 0.123054,
-      "tp2": 0.127317,
-      "liq": 0.10966,
-      "margin": 1.09,
-      "open_fee": 0.0098,
-      "tp1_hit": false,
-      "opened_at": 1797775268
-    }
-  ],
+  "losses": 1,
+  "open_positions": [],
   "closed_trades": [],
   "cooldowns": {}
 }
