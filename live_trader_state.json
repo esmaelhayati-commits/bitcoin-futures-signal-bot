@@ -1,10 +1,37 @@
 {
   "initial_balance": 100.0,
-  "balance": 95.345,
+  "balance": 95.2599,
   "total_trades": 3,
   "wins": 0,
   "losses": 3,
-  "open_positions": [],
+  "open_positions": [
+    {
+      "symbol": "ATOM/USDT:USDT",
+      "side": "SHORT",
+      "entry": 0.96,
+      "sl": 0.988061,
+      "tp1": 0.909489,
+      "tp2": 0.875816,
+      "liq": 1.0176,
+      "margin": 3.26,
+      "open_fee": 0.0293,
+      "tp1_hit": false,
+      "opened_at": 1797739274
+    },
+    {
+      "symbol": "OP/USDT:USDT",
+      "side": "SHORT",
+      "entry": 0.06307,
+      "sl": 0.06404,
+      "tp1": 0.061324,
+      "tp2": 0.060159,
+      "liq": 0.066854,
+      "margin": 6.2,
+      "open_fee": 0.0558,
+      "tp1_hit": false,
+      "opened_at": 1797739274
+    }
+  ],
   "closed_trades": [],
   "cooldowns": {}
 }
