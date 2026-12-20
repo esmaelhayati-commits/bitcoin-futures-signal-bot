@@ -15,16 +15,17 @@ GUARD_FILE = "signal_guard_state.json"
 DEMO_FILE = "live_trader_state.json"
 
 INITIAL_BALANCE = 100.0
-RISK_PER_TRADE_PCT = 0.015   # 1.5% ریسک کنترل‌شده مطابق بک‌تست
-MAX_OPEN_POSITIONS = 4       # حداکثر 4 پوزیشن همزمان
+RISK_PER_TRADE_PCT = 0.005   # 0.50% ریسک کنترل‌شده مطابق بک‌تست
+MAX_OPEN_POSITIONS = 3       # حداکثر 3 پوزیشن همزمان
+MAX_PER_SIDE = 2             # حداکثر 2 پوزیشن هم‌جهت
 MARGIN_CAP_PCT = 0.85
 FEE_RATE = 0.0006
 COOLDOWN_SECONDS = 14400     # 4 ساعت کول‌داون برای هر ارز
 HEARTBEAT_SECONDS = 3600
 TIMEFRAME = "1h"
 
-# فقط سمت‌های مجاز بر اساس نتایج بک‌تست (برای فعال کردن لانگ، "LONG" را هم اضافه کنید)
-ALLOWED_SIDES = ["SHORT"]
+# فقط سمت‌های مجاز بر اساس نتایج بک‌تست (SHORT به دلیل نبود لبه آماری غیرفعال شد)
+ALLOWED_SIDES = ["LONG"]
 
 # لیست سفید 30 ارز برتر و نقدشونده کریپتو (جلوگیری از ترید روی سهام، نفت و شت‌کوین‌ها)
 WHITELIST_SYMBOLS = [
@@ -45,8 +46,8 @@ def load_json(filepath, default_data):
         try:
             with open(filepath, "r") as f:
                 data = json.load(f)
-                if isinstance(data, dict):
-                    result.update(data)
+            if isinstance(data, dict):
+                result.update(data)
         except Exception:
             pass
     return result
@@ -185,7 +186,6 @@ def update_demo_positions(exchange, demo):
                 demo["total_trades"] = demo.get("total_trades", 0) + 1
                 tot_pnl = demo["balance"] - INITIAL_BALANCE
                 wr = (demo["wins"] / demo["total_trades"] * 100) if demo["total_trades"] > 0 else 0
-
                 locked_others = sum(op.get("margin", 0) for op in remaining)
                 free_bal = round(max(0.0, demo["balance"] - locked_others), 2)
 
@@ -212,6 +212,7 @@ def update_demo_positions(exchange, demo):
 def run_bot():
     print("START XT DEMO BOT (SMC + DIV 1H/4H - WHITELIST)", flush=True)
     exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
+
     guard = load_json(GUARD_FILE, {})
     demo = load_json(DEMO_FILE, {
         "initial_balance": INITIAL_BALANCE,
@@ -221,20 +222,17 @@ def run_bot():
         "losses": 0,
         "open_positions": []
     })
-
     if not isinstance(demo.get("open_positions"), list):
         demo["open_positions"] = []
 
     now = int(time.time())
     demo = update_demo_positions(exchange, demo)
     signals_found = 0
-
     free_balance = get_free_balance(demo)
 
     if free_balance > 5.0 and len(demo["open_positions"]) < MAX_OPEN_POSITIONS:
         markets = exchange.load_markets()
         symbols = [s for s in WHITELIST_SYMBOLS if s in markets and markets[s].get('active')]
-
         print(f"Scanning {len(symbols)} top crypto symbols on 1h+4h...", flush=True)
         open_syms = {p["symbol"] for p in demo["open_positions"]}
 
@@ -243,6 +241,7 @@ def run_bot():
                 break
             if sym in open_syms or (now - guard.get(sym, 0) < COOLDOWN_SECONDS):
                 continue
+
             try:
                 ohlcv_1h = exchange.fetch_ohlcv(sym, timeframe="1h", limit=230)
                 if not ohlcv_1h or len(ohlcv_1h) < MIN_CANDLES:
@@ -253,8 +252,13 @@ def run_bot():
 
                 df_1h = pd.DataFrame(ohlcv_1h, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
                 df_4h = pd.DataFrame(ohlcv_4h, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+
                 sig = analyze_fibo_strategy(df_1h, df_4h)
                 if sig and sig["side"] in ALLOWED_SIDES:
+                    same_side_count = sum(1 for p in demo["open_positions"] if p["side"] == sig["side"])
+                    if same_side_count >= MAX_PER_SIDE:
+                        continue
+
                     sl_pct = abs(sig['sl'] - sig['entry']) / sig['entry']
                     if sl_pct <= 0:
                         continue
@@ -274,9 +278,17 @@ def run_bot():
 
                     demo["balance"] = round(demo["balance"] - open_fee, 4)
                     demo["open_positions"].append({
-                        "symbol": sym, "side": sig["side"], "entry": sig["entry"], "sl": sig["sl"],
-                        "tp1": sig["tp1"], "tp2": sig["tp2"], "liq": sig["liq"], "margin": margin,
-                        "open_fee": open_fee, "tp1_hit": False, "opened_at": now
+                        "symbol": sym,
+                        "side": sig["side"],
+                        "entry": sig["entry"],
+                        "sl": sig["sl"],
+                        "tp1": sig["tp1"],
+                        "tp2": sig["tp2"],
+                        "liq": sig["liq"],
+                        "margin": margin,
+                        "open_fee": open_fee,
+                        "tp1_hit": False,
+                        "opened_at": now
                     })
                     open_syms.add(sym)
                     guard[sym] = now
@@ -305,8 +317,7 @@ def run_bot():
                     send_tg(cap, chart_path=chart_file)
                     if chart_file and os.path.exists(chart_file):
                         os.remove(chart_file)
-
-                time.sleep(0.08)
+                    time.sleep(0.08)
             except Exception as e:
                 print(f"Error scanning {sym}: {e}", flush=True)
 
