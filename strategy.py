@@ -27,17 +27,13 @@ def calculate_adx(df, period=14):
     high_close = (df['high'] - df['close'].shift()).abs()
     low_close = (df['low'] - df['close'].shift()).abs()
     tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
-
     up_move = df['high'].diff()
     down_move = -df['low'].diff()
-
     plus_dm = pd.Series(np.where((up_move > down_move) & (up_move > 0), up_move, 0.0), index=df.index)
     minus_dm = pd.Series(np.where((down_move > up_move) & (down_move > 0), down_move, 0.0), index=df.index)
-
     tr_smooth = tr.ewm(alpha=1 / period, adjust=False).mean()
     plus_di = 100 * (plus_dm.ewm(alpha=1 / period, adjust=False).mean() / tr_smooth.replace(0, np.nan))
     minus_di = 100 * (minus_dm.ewm(alpha=1 / period, adjust=False).mean() / tr_smooth.replace(0, np.nan))
-
     dx = ((plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)) * 100
     return dx.ewm(alpha=1 / period, adjust=False).mean()
 
@@ -53,7 +49,6 @@ def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=15
         sl_dist = (raw_sl - entry_price) / entry_price
         sl_dist = max(min_sl_pct, min(sl_dist, max_sl_pct))
         stop_loss = entry_price * (1 + sl_dist)
-
         risk = stop_loss - entry_price
         take_profit_1 = entry_price - (risk * 1.8)
         take_profit_2 = entry_price - (risk * 3.0)
@@ -63,7 +58,6 @@ def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=15
         sl_dist = (entry_price - raw_sl) / entry_price
         sl_dist = max(min_sl_pct, min(sl_dist, max_sl_pct))
         stop_loss = entry_price * (1 - sl_dist)
-
         risk = entry_price - stop_loss
         take_profit_1 = entry_price + (risk * 1.8)
         take_profit_2 = entry_price + (risk * 3.0)
@@ -76,7 +70,7 @@ def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=15
         'sl': round(stop_loss, 6),
         'tp1': round(take_profit_1, 6),
         'tp2': round(take_profit_2, 6),
-        'margin_risk_pct': margin_risk_pct
+        'margin_risk_pct': margin_risk_pct,
     }
 
 
@@ -89,7 +83,7 @@ def _make_fib_levels(highest_price, lowest_price, side):
             '0.5': lowest_price + diff * 0.500,
             '0.618': lowest_price + diff * 0.618,
             '0.786': lowest_price + diff * 0.786,
-            '1.0': highest_price
+            '1.0': highest_price,
         }
     return {
         '0.0': highest_price,
@@ -97,13 +91,14 @@ def _make_fib_levels(highest_price, lowest_price, side):
         '0.5': highest_price - diff * 0.500,
         '0.618': highest_price - diff * 0.618,
         '0.786': highest_price - diff * 0.786,
-        '1.0': lowest_price
+        '1.0': lowest_price,
     }
 
 
 def analyze_fibo_strategy(df, df_4h=None):
     """
     استراتژی خالص BOS + RSI با فیلتر روند تایم‌فریم بالاتر و فیلتر رژیم ADX >= 23
+    (نسخه نهایی: فقط LONG فعال است؛ SHORT به دلیل نبود لبه آماری در بک‌تست غیرفعال شد)
     """
     if len(df) < MIN_CANDLES:
         return None
@@ -123,12 +118,11 @@ def analyze_fibo_strategy(df, df_4h=None):
 
     curr = df.iloc[-2]
     win = df.iloc[-LOOKBACK:-2]
-
     atr = curr['atr']
     adx = curr['adx']
+
     if pd.isna(atr) or pd.isna(adx) or atr == 0:
         return None
-
     if adx < 23:
         return None
 
@@ -150,18 +144,18 @@ def analyze_fibo_strategy(df, df_4h=None):
             'strategy': 'BOS_RSI',
             'entry': round(curr['close'], 6),
             'fib_levels': _make_fib_levels(highest_price, lowest_price, 'LONG'),
-            **risk_data
+            **risk_data,
         }
 
-    # شکست ساختار نزولی (BOS) + RSI
-    if htf_trend == 'DOWN' and curr['close'] < swing_low and (28 < curr['rsi'] < 50):
-        risk_data = calculate_risk_and_liquidation(curr['close'], 'SHORT', swing_low + atr, LEVERAGE)
-        return {
-            'side': 'SHORT',
-            'strategy': 'BOS_RSI',
-            'entry': round(curr['close'], 6),
-            'fib_levels': _make_fib_levels(highest_price, lowest_price, 'SHORT'),
-            **risk_data
-        }
+    # سیگنال SHORT غیرفعال شد (بدون لبه آماری معنادار در بک‌تست ۱۸۱ روزه)
+    # if htf_trend == 'DOWN' and curr['close'] < swing_low and (28 < curr['rsi'] < 50):
+    #     risk_data = calculate_risk_and_liquidation(curr['close'], 'SHORT', swing_low + atr, LEVERAGE)
+    #     return {
+    #         'side': 'SHORT',
+    #         'strategy': 'BOS_RSI',
+    #         'entry': round(curr['close'], 6),
+    #         'fib_levels': _make_fib_levels(highest_price, lowest_price, 'SHORT'),
+    #         **risk_data,
+    #     }
 
     return None
