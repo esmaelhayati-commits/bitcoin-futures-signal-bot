@@ -20,6 +20,14 @@ jobs:
         run: |
           pip install -r requirements.txt
 
+      - name: Cache OHLCV data
+        uses: actions/cache@v4
+        with:
+          path: .ohlcv_cache
+          key: ohlcv-cache-v1-${{ hashFiles('backtest.py') }}
+          restore-keys: |
+            ohlcv-cache-v1-
+
       - name: Execute 90-Day Backtest
         run: |
           wc -l backtest.py
