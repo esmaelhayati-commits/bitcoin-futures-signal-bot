@@ -17,7 +17,7 @@ MAX_OPEN = 3                  # کاهش از 6 به 3 برای مهار درا�
 MAX_PER_SIDE = 2              # کاهش از 3 به 2 برای کنترل همبستگی
 MARGIN_CAP = 0.85
 COOLDOWN_MS = 1 * 3600 * 1000   # 1 ساعت کول‌داون (4 کندل 15 دقیقه‌ای)
-MIN_SL_PCT = 0.004            # حداقل 0.4% فاصله استاپ‌لاس (کاهش اثر کارمزد)
+MIN_SL_PCT = 0.004            # مقدار پیش‌فرض حداقل فاصله استاپ‌لاس
 CACHE_DIR = ".ohlcv_cache"
 
 DAYS = int(os.getenv("BT_DAYS", "180"))      # 180 روز = حدود 17,280 کندل 15m برای هر ارز
@@ -36,10 +36,10 @@ SYMBOLS = [
 ]
 
 SCENARIOS = [
-    ("15m/1h BOTH - risk 0.25%",  0.0025, None),
-    ("15m/1h BOTH - risk 0.50%",  0.0050, None),
-    ("15m/1h SHORT - risk 0.50%", 0.0050, "SHORT"),
-    ("15m/1h LONG - risk 0.50%",  0.0050, "LONG"),
+    ("LONG 0.50% | MIN_SL 0.4%", 0.0050, "LONG", 0.004),
+    ("LONG 0.50% | MIN_SL 0.6%", 0.0050, "LONG", 0.006),
+    ("LONG 0.50% | MIN_SL 0.8%", 0.0050, "LONG", 0.008),
+    ("LONG 0.50% | MIN_SL 1.0%", 0.0050, "LONG", 0.010),
 ]
 
 SYNTHETIC = "--synthetic" in sys.argv
@@ -191,7 +191,7 @@ def load_data():
 
 
 # ============================ SIMULATION ============================
-def simulate(data, timeline, risk_pct, side_only):
+def simulate(data, timeline, risk_pct, side_only, min_sl_pct=MIN_SL_PCT):
     balance = INITIAL_BALANCE
     open_pos, trades, last_open = [], [], {}
     peak, max_dd = balance, 0.0
@@ -271,7 +271,7 @@ def simulate(data, timeline, risk_pct, side_only):
                 is_long = sig["side"] == "LONG"
                 fill = sig["entry"] * (1 + SLIPPAGE) if is_long else sig["entry"] * (1 - SLIPPAGE)
                 sl_pct = abs(sig["sl"] - fill) / fill
-                if sl_pct < MIN_SL_PCT:
+                if sl_pct < min_sl_pct:
                     continue
                 free = balance - sum(p["margin"] for p in open_pos)
                 margin = round(min((balance * risk_pct / sl_pct) / LEVERAGE, free * MARGIN_CAP), 2)
@@ -463,8 +463,8 @@ def main():
     print(f"\nTimeline: {days_total:.0f} days | symbols: {len(data)} | OOS = last {OOS_DAYS} days\n", flush=True)
     print("\n".join(edge_study(data)), flush=True)
 
-    for name, risk, side_only in SCENARIOS:
-        r = simulate(data, timeline, risk, side_only)
+    for name, risk, side_only, min_sl in SCENARIOS:
+        r = simulate(data, timeline, risk, side_only, min_sl)
         tr = r["trades"]
         is_tr = [x for x in tr if x["t_open"] < oos_ts]
         oos_tr = [x for x in tr if x["t_open"] >= oos_ts]
