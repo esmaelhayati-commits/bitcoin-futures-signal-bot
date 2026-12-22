@@ -1,10 +1,37 @@
 {
   "initial_balance": 100.0,
-  "balance": 98.958,
+  "balance": 98.9341,
   "total_trades": 2,
   "wins": 0,
   "losses": 2,
-  "open_positions": [],
+  "open_positions": [
+    {
+      "symbol": "LINK/USDT:USDT",
+      "side": "LONG",
+      "entry": 7.81,
+      "sl": 7.646083,
+      "tp1": 8.10505,
+      "tp2": 8.30175,
+      "liq": 7.3414,
+      "margin": 1.57,
+      "open_fee": 0.0141,
+      "tp1_hit": false,
+      "opened_at": 1797973274
+    },
+    {
+      "symbol": "FIL/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.4547,
+      "sl": 0.440949,
+      "tp1": 0.479451,
+      "tp2": 0.495952,
+      "liq": 0.427418,
+      "margin": 1.09,
+      "open_fee": 0.0098,
+      "tp1_hit": false,
+      "opened_at": 1797973274
+    }
+  ],
   "closed_trades": [],
   "cooldowns": {}
 }
