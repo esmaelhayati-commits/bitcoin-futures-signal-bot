@@ -1,10 +1,24 @@
 {
   "initial_balance": 100.0,
-  "balance": 99.4826,
+  "balance": 99.4696,
   "total_trades": 1,
   "wins": 0,
   "losses": 1,
-  "open_positions": [],
+  "open_positions": [
+    {
+      "symbol": "BCH/USDT:USDT",
+      "side": "LONG",
+      "entry": 184.22,
+      "sl": 179.997279,
+      "tp1": 191.820898,
+      "tp2": 196.888163,
+      "liq": 173.1668,
+      "margin": 1.45,
+      "open_fee": 0.013,
+      "tp1_hit": false,
+      "opened_at": 1797912082
+    }
+  ],
   "closed_trades": [],
   "cooldowns": {}
 }
