@@ -1,10 +1,24 @@
 {
   "initial_balance": 100.0,
-  "balance": 97.9214,
+  "balance": 97.908,
   "total_trades": 4,
   "wins": 0,
   "losses": 4,
-  "open_positions": [],
+  "open_positions": [
+    {
+      "symbol": "OP/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.06469,
+      "sl": 0.063274,
+      "tp1": 0.067238,
+      "tp2": 0.068937,
+      "liq": 0.060809,
+      "margin": 1.49,
+      "open_fee": 0.0134,
+      "tp1_hit": false,
+      "opened_at": 1798066876
+    }
+  ],
   "closed_trades": [],
   "cooldowns": {}
 }
