@@ -1,6 +1,6 @@
 {
   "initial_balance": 100.0,
-  "balance": 97.8884,
+  "balance": 98.3219,
   "total_trades": 4,
   "wins": 0,
   "losses": 4,
@@ -9,13 +9,13 @@
       "symbol": "OP/USDT:USDT",
       "side": "LONG",
       "entry": 0.06469,
-      "sl": 0.063274,
+      "sl": 0.06469,
       "tp1": 0.067238,
       "tp2": 0.068937,
       "liq": 0.060809,
-      "margin": 1.49,
+      "margin": 0.745,
       "open_fee": 0.0134,
-      "tp1_hit": false,
+      "tp1_hit": true,
       "opened_at": 1798066876
     },
     {
