@@ -1,6 +1,6 @@
 {
   "initial_balance": 100.0,
-  "balance": 97.908,
+  "balance": 97.8884,
   "total_trades": 4,
   "wins": 0,
   "losses": 4,
@@ -17,6 +17,19 @@
       "open_fee": 0.0134,
       "tp1_hit": false,
       "opened_at": 1798066876
+    },
+    {
+      "symbol": "TRX/USDT:USDT",
+      "side": "LONG",
+      "entry": 0.28514,
+      "sl": 0.280863,
+      "tp1": 0.292839,
+      "tp2": 0.297971,
+      "liq": 0.268032,
+      "margin": 2.18,
+      "open_fee": 0.0196,
+      "tp1_hit": false,
+      "opened_at": 1798081267
     }
   ],
   "closed_trades": [],
