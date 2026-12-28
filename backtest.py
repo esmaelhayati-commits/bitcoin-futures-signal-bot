@@ -1,4 +1,4 @@
-""" backtest.py - Fast 180d comparison: BOS_RSI (with/without Volume) vs EMA_CROSS (9/21, 12/26, 20/50). """
+""" backtest.py - Fast 180d comparison: BOS_RSI vs Donchian vs Supertrend vs Squeeze (Risk 0.5% & 1.5%). """
 import os
 import sys
 import time
@@ -8,7 +8,6 @@ import numpy as np
 import pandas as pd
 
 from strategy import (
-    LEVERAGE,
     LOOKBACK,
     calculate_rsi_ewm,
     calculate_atr,
@@ -18,7 +17,8 @@ from strategy import (
 )
 
 # ============================ CONFIG ============================
-INITIAL_BALANCE = 100.0
+INITIAL_BALANCE = 200.0
+LEVERAGE = 20
 FEE_RATE = 0.0006
 SLIPPAGE = 0.0003
 MAX_OPEN = 3
@@ -26,7 +26,7 @@ MAX_PER_SIDE = 2
 MARGIN_CAP = 0.85
 COOLDOWN_MS = 1 * 3600 * 1000   # 1 ساعت کول‌داون
 MIN_SL_PCT = 0.004
-RISK_PCT = 0.0050               # 0.50%
+RISK_LEVELS = [0.005, 0.015]    # مقایسه ریسک 0.50% و 1.50%
 CACHE_DIR = ".ohlcv_cache"
 
 DAYS = int(os.getenv("BT_DAYS", "180"))
@@ -44,17 +44,10 @@ SYMBOLS = [
     "SUI/USDT:USDT", "NEAR/USDT:USDT",
 ]
 
-STRATEGIES = [
-    "BOS_RSI",
-    "BOS_RSI_VOL",
-    "EMA_CROSS_9_21",
-    "EMA_CROSS_12_26",
-    "EMA_CROSS_20_50",
-]
-SYNTHETIC = "--synthetic" in sys.argv
+STRATEGIES = ["BOS_RSI", "DONCHIAN_20", "SUPERTREND", "SQUEEZE_MOM"]
 
 
-# ============================ STRATEGIES (LONG ONLY) ============================
+# ============================ HELPERS ============================
 def _build_sig(side, strategy_name, entry, swing_ext, highest_price, lowest_price):
     risk_data = calculate_risk_and_liquidation(entry, side, swing_ext, LEVERAGE)
     return {
@@ -66,8 +59,40 @@ def _build_sig(side, strategy_name, entry, swing_ext, highest_price, lowest_pric
     }
 
 
+def compute_supertrend_dir(h, l, c, atr, mult=3.0):
+    n = len(c)
+    hl2 = (h + l) / 2.0
+    upper_basic = hl2 + mult * atr
+    lower_basic = hl2 - mult * atr
+
+    upper = np.copy(upper_basic)
+    lower = np.copy(lower_basic)
+    direction = np.ones(n, dtype=np.int8)  # 1 = UP, -1 = DOWN
+
+    for i in range(1, n):
+        if np.isnan(atr[i]) or np.isnan(atr[i - 1]):
+            continue
+        if upper_basic[i] < upper[i - 1] or c[i - 1] > upper[i - 1]:
+            upper[i] = upper_basic[i]
+        else:
+            upper[i] = upper[i - 1]
+
+        if lower_basic[i] > lower[i - 1] or c[i - 1] < lower[i - 1]:
+            lower[i] = lower_basic[i]
+        else:
+            lower[i] = lower[i - 1]
+
+        if direction[i - 1] == -1 and c[i] > upper[i]:
+            direction[i] = 1
+        elif direction[i - 1] == 1 and c[i] < lower[i]:
+            direction[i] = -1
+        else:
+            direction[i] = direction[i - 1]
+
+    return direction
+
+
 def compute_all_signals(df_ltf, df_htf):
-    """محاسبه هم‌زمان و سریع هر ۵ استراتژی روی کل آرایه‌ها بدون نگاه به آینده"""
     close_htf = df_htf["close"].to_numpy(dtype=float)
     ts_htf_close = df_htf["timestamp"].to_numpy(dtype=float) + H1
     ema50_htf = pd.Series(close_htf).ewm(span=50, adjust=False).mean().to_numpy()
@@ -76,29 +101,34 @@ def compute_all_signals(df_ltf, df_htf):
     c = df_ltf["close"].to_numpy(dtype=float)
     h = df_ltf["high"].to_numpy(dtype=float)
     l = df_ltf["low"].to_numpy(dtype=float)
-    v = df_ltf["volume"].to_numpy(dtype=float)
 
     s_c = pd.Series(c)
     s_h = pd.Series(h)
     s_l = pd.Series(l)
 
-    ema9 = s_c.ewm(span=9, adjust=False).mean().to_numpy()
-    ema12 = s_c.ewm(span=12, adjust=False).mean().to_numpy()
-    ema20 = s_c.ewm(span=20, adjust=False).mean().to_numpy()
-    ema21 = s_c.ewm(span=21, adjust=False).mean().to_numpy()
-    ema26 = s_c.ewm(span=26, adjust=False).mean().to_numpy()
-    ema50 = s_c.ewm(span=50, adjust=False).mean().to_numpy()
-
     rsi = calculate_rsi_ewm(s_c, 14).to_numpy()
     atr = calculate_atr(df_ltf, 14).to_numpy()
     adx = calculate_adx(df_ltf, 14).to_numpy()
-    vol_ma = pd.Series(v).rolling(20).mean().to_numpy()
 
-    # پیوت‌های اخیر بدون نگاه به آینده (معادل دقیق pivot_win = df.iloc[-23:-3] در strategy.py)
+    # Donchian / Pivot
     swing_high_20 = s_h.shift(2).rolling(20).max().to_numpy()
+    donch_high_20 = s_h.shift(1).rolling(20).max().to_numpy()
     swing_low_20 = s_l.shift(1).rolling(20).min().to_numpy()
     hi_win_arr = s_h.shift(1).rolling(LOOKBACK - 2).max().to_numpy()
     lo_win_arr = s_l.shift(1).rolling(LOOKBACK - 2).min().to_numpy()
+
+    # Supertrend (14, 3.0)
+    st_dir = compute_supertrend_dir(h, l, c, atr, mult=3.0)
+
+    # Squeeze Momentum: BB(20, 2.0) inside KC(20, 1.5)
+    bb_mid = s_c.rolling(20).mean().to_numpy()
+    bb_std = s_c.rolling(20).std().to_numpy()
+    bb_up = bb_mid + 2.0 * bb_std
+    bb_low = bb_mid - 2.0 * bb_std
+    kc_mid = s_c.ewm(span=20, adjust=False).mean().to_numpy()
+    kc_up = kc_mid + 1.5 * atr
+    kc_low = kc_mid - 1.5 * atr
+    squeeze_on = (bb_low > kc_low) & (bb_up < kc_up)
 
     # نگاشت روند 1h به 15m (بدون look-ahead)
     m_htf = np.searchsorted(ts_htf_close, ts_ltf + M15, side="right")
@@ -125,26 +155,22 @@ def compute_all_signals(df_ltf, df_htf):
             continue
 
         ts_val = int(ts_ltf[i])
-        has_vol = (not np.isnan(vol_ma[i])) and (v[i] > vol_ma[i] * 1.1)
 
-        # 1) BOS_RSI (همان استراتژی اصلی strategy.py)
+        # 1) BOS_RSI
         if adx[i] >= 23 and (not np.isnan(swing_high_20[i])) and c[i] > swing_high_20[i] and (50 < rsi[i] < 72):
-            sig = _build_sig("LONG", "BOS_RSI", c[i], swing_high_20[i] - atr[i], hi_win, lo_win)
-            out["BOS_RSI"][ts_val] = sig
-            # 2) BOS_RSI + فیلتر حجم
-            if has_vol:
-                sig_v = dict(sig)
-                sig_v["strategy"] = "BOS_RSI_VOL"
-                out["BOS_RSI_VOL"][ts_val] = sig_v
+            out["BOS_RSI"][ts_val] = _build_sig("LONG", "BOS_RSI", c[i], swing_high_20[i] - atr[i], hi_win, lo_win)
 
-        # 3-5) EMA Crossovers با فیلتر ADX >= 20 و حجم
-        if adx[i] >= 20 and has_vol and (48 <= rsi[i] <= 72) and (not np.isnan(swing_low_20[i])):
-            if ema9[i - 1] <= ema21[i - 1] and ema9[i] > ema21[i]:
-                out["EMA_CROSS_9_21"][ts_val] = _build_sig("LONG", "EMA_CROSS_9_21", c[i], swing_low_20[i], hi_win, lo_win)
-            if ema12[i - 1] <= ema26[i - 1] and ema12[i] > ema26[i]:
-                out["EMA_CROSS_12_26"][ts_val] = _build_sig("LONG", "EMA_CROSS_12_26", c[i], swing_low_20[i], hi_win, lo_win)
-            if ema20[i - 1] <= ema50[i - 1] and ema20[i] > ema50[i]:
-                out["EMA_CROSS_20_50"][ts_val] = _build_sig("LONG", "EMA_CROSS_20_50", c[i], swing_low_20[i], hi_win, lo_win)
+        # 2) DONCHIAN_20
+        if adx[i] >= 20 and (not np.isnan(donch_high_20[i])) and c[i] > donch_high_20[i] and (not np.isnan(swing_low_20[i])):
+            out["DONCHIAN_20"][ts_val] = _build_sig("LONG", "DONCHIAN_20", c[i], c[i] - 2.0 * atr[i], hi_win, lo_win)
+
+        # 3) SUPERTREND
+        if adx[i] >= 20 and st_dir[i] == 1 and st_dir[i - 1] == -1:
+            out["SUPERTREND"][ts_val] = _build_sig("LONG", "SUPERTREND", c[i], c[i] - 2.0 * atr[i], hi_win, lo_win)
+
+        # 4) SQUEEZE_MOM (خروج از فشردگی به سمت بالا)
+        if squeeze_on[i - 1] and (not squeeze_on[i]) and c[i] > bb_mid[i] and rsi[i] > 52 and (not np.isnan(swing_low_20[i])):
+            out["SQUEEZE_MOM"][ts_val] = _build_sig("LONG", "SQUEEZE_MOM", c[i], swing_low_20[i], hi_win, lo_win)
 
     return out
 
@@ -226,12 +252,12 @@ def load_data():
             "idx": {int(t): i for i, t in enumerate(ts)},
             "sigs_map": sigs_map,
         }
-    print(f"Data + all 5 strategies ready in {time.time() - t0:.1f}s", flush=True)
+    print(f"Data + all 4 strategies ready in {time.time() - t0:.1f}s", flush=True)
     return data
 
 
 # ============================ SIMULATION ============================
-def simulate(data, timeline, strategy_name):
+def simulate(data, timeline, strategy_name, risk_pct):
     balance = INITIAL_BALANCE
     open_pos, trades, last_open = [], [], {}
     peak, max_dd = balance, 0.0
@@ -300,7 +326,7 @@ def simulate(data, timeline, strategy_name):
                 if sl_pct < MIN_SL_PCT:
                     continue
                 free = balance - sum(p["margin"] for p in open_pos)
-                margin = round(min((balance * RISK_PCT / sl_pct) / LEVERAGE, free * MARGIN_CAP), 2)
+                margin = round(min((balance * risk_pct / sl_pct) / LEVERAGE, free * MARGIN_CAP), 2)
                 if margin < 1.0:
                     continue
                 fee = round(margin * LEVERAGE * FEE_RATE, 4)
@@ -378,21 +404,24 @@ def main():
     timeline = [int(t) for t in np.unique(np.concatenate([d["ts"][N_LTF - 1:] for d in data.values()]))]
     oos_ts = timeline[-1] - OOS_DAYS * 24 * H1
     days_total = (timeline[-1] - timeline[0]) / (24 * H1)
-    print(f"\nTimeline: {days_total:.0f} days | symbols: {len(data)} | OOS = last {OOS_DAYS} days | LONG ONLY\n", flush=True)
+    print(f"\nTimeline: {days_total:.0f} days | symbols: {len(data)} | OOS = last {OOS_DAYS} days | BAL=${INITIAL_BALANCE:.0f} | LEV={LEVERAGE}x\n", flush=True)
 
-    for st in STRATEGIES:
-        r = simulate(data, timeline, st)
-        tr = r["trades"]
-        is_tr = [x for x in tr if x["t_open"] < oos_ts]
-        oos_tr = [x for x in tr if x["t_open"] >= oos_ts]
-        ret = (r["balance"] / INITIAL_BALANCE - 1) * 100
-        print("\n".join([
-            f"\n{st} (risk 0.50% | MAX_OPEN={MAX_OPEN})",
-            f"  final ${r['balance']:.2f} ({ret:+.1f}%) | max DD {r['max_dd']:.1f}% | open at end: {r['open_left']}",
-            fmt("ALL", stats(tr)),
-            fmt("IN-SAMPLE", stats(is_tr)),
-            fmt("OOS", stats(oos_tr)),
-        ]), flush=True)
+    for risk_pct in RISK_LEVELS:
+        print(f"================ RISK {risk_pct*100:.2f}% ================", flush=True)
+        for st in STRATEGIES:
+            r = simulate(data, timeline, st, risk_pct)
+            tr = r["trades"]
+            is_tr = [x for x in tr if x["t_open"] < oos_ts]
+            oos_tr = [x for x in tr if x["t_open"] >= oos_ts]
+            ret = (r["balance"] / INITIAL_BALANCE - 1) * 100
+            monthly = ret / max(1.0, days_total / 30.0)
+            print("\n".join([
+                f"\n{st} (risk {risk_pct*100:.2f}% | MAX_OPEN={MAX_OPEN})",
+                f"  final ${r['balance']:.2f} ({ret:+.1f}% | ~{monthly:+.1f}%/mo) | max DD {r['max_dd']:.1f}% | open: {r['open_left']}",
+                fmt("ALL", stats(tr)),
+                fmt("IN-SAMPLE", stats(is_tr)),
+                fmt("OOS", stats(oos_tr)),
+            ]), flush=True)
 
 
 if __name__ == "__main__":
