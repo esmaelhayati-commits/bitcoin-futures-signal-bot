@@ -1,7 +1,7 @@
 import pandas as pd
 import numpy as np
 
-LEVERAGE = 15
+LEVERAGE = 20
 LOOKBACK = 40
 MIN_CANDLES = 210
 
@@ -38,7 +38,7 @@ def calculate_adx(df, period=14):
     return dx.ewm(alpha=1 / period, adjust=False).mean()
 
 
-def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=15):
+def calculate_risk_and_liquidation(entry_price, side, swing_extreme, leverage=20):
     liq_distance = (1 / leverage) * 0.90
     min_sl_pct = 0.015
     max_sl_pct = 0.035
@@ -96,10 +96,7 @@ def _make_fib_levels(highest_price, lowest_price, side):
 
 
 def analyze_fibo_strategy(df, df_4h=None):
-    """
-    استراتژی خالص BOS + RSI با فیلتر روند تایم‌فریم بالاتر و فیلتر رژیم ADX >= 23
-    (نسخه نهایی: فقط LONG فعال است؛ SHORT به دلیل نبود لبه آماری در بک‌تست غیرفعال شد)
-    """
+    """استراتژی برنده BOS_RSI با فیلتر روند تایم‌فریم بالاتر (1h) و ADX >= 23 (فقط LONG)"""
     if len(df) < MIN_CANDLES:
         return None
 
@@ -131,12 +128,9 @@ def analyze_fibo_strategy(df, df_4h=None):
     if highest_price - lowest_price == 0:
         return None
 
-    # پیوت‌های اخیر بدون نگاه به آینده برای BOS (۲۰ کندل قبل از curr)
     pivot_win = df.iloc[-23:-3]
     swing_high = pivot_win['high'].max()
-    swing_low = pivot_win['low'].min()
 
-    # شکست ساختار صعودی (BOS) + RSI
     if htf_trend == 'UP' and curr['close'] > swing_high and (50 < curr['rsi'] < 72):
         risk_data = calculate_risk_and_liquidation(curr['close'], 'LONG', swing_high - atr, LEVERAGE)
         return {
@@ -146,16 +140,5 @@ def analyze_fibo_strategy(df, df_4h=None):
             'fib_levels': _make_fib_levels(highest_price, lowest_price, 'LONG'),
             **risk_data,
         }
-
-    # سیگنال SHORT غیرفعال شد (بدون لبه آماری معنادار در بک‌تست ۱۸۱ روزه)
-    # if htf_trend == 'DOWN' and curr['close'] < swing_low and (28 < curr['rsi'] < 50):
-    #     risk_data = calculate_risk_and_liquidation(curr['close'], 'SHORT', swing_low + atr, LEVERAGE)
-    #     return {
-    #         'side': 'SHORT',
-    #         'strategy': 'BOS_RSI',
-    #         'entry': round(curr['close'], 6),
-    #         'fib_levels': _make_fib_levels(highest_price, lowest_price, 'SHORT'),
-    #         **risk_data,
-    #     }
 
     return None
