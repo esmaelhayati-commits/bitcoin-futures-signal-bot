@@ -1,4 +1,4 @@
-""" backtest.py - Compare 4 Strategies over 180d (15m Entry + 1h Trend Filter). """
+""" backtest.py - Fast 180d comparison: BOS_RSI (with/without Volume) vs EMA_CROSS (9/21, 12/26, 20/50). """
 import os
 import sys
 import time
@@ -10,7 +10,6 @@ import pandas as pd
 from strategy import (
     LEVERAGE,
     LOOKBACK,
-    MIN_CANDLES,
     calculate_rsi_ewm,
     calculate_atr,
     calculate_adx,
@@ -45,7 +44,13 @@ SYMBOLS = [
     "SUI/USDT:USDT", "NEAR/USDT:USDT",
 ]
 
-STRATEGIES = ["PULLBACK_EMA", "EMA_CROSS", "BB_REVERSION"]
+STRATEGIES = [
+    "BOS_RSI",
+    "BOS_RSI_VOL",
+    "EMA_CROSS_9_21",
+    "EMA_CROSS_12_26",
+    "EMA_CROSS_20_50",
+]
 SYNTHETIC = "--synthetic" in sys.argv
 
 
@@ -62,30 +67,38 @@ def _build_sig(side, strategy_name, entry, swing_ext, highest_price, lowest_pric
 
 
 def compute_all_signals(df_ltf, df_htf):
-    """محاسبه هم‌زمان سیگنال‌های هر ۳ استراتژی جدید روی کل آرایه برای سرعت بسیار بالا"""
+    """محاسبه هم‌زمان و سریع هر ۵ استراتژی روی کل آرایه‌ها بدون نگاه به آینده"""
     close_htf = df_htf["close"].to_numpy(dtype=float)
     ts_htf_close = df_htf["timestamp"].to_numpy(dtype=float) + H1
     ema50_htf = pd.Series(close_htf).ewm(span=50, adjust=False).mean().to_numpy()
 
     ts_ltf = df_ltf["timestamp"].to_numpy(dtype=np.int64)
     c = df_ltf["close"].to_numpy(dtype=float)
-    o = df_ltf["open"].to_numpy(dtype=float)
     h = df_ltf["high"].to_numpy(dtype=float)
     l = df_ltf["low"].to_numpy(dtype=float)
     v = df_ltf["volume"].to_numpy(dtype=float)
 
     s_c = pd.Series(c)
+    s_h = pd.Series(h)
+    s_l = pd.Series(l)
+
+    ema9 = s_c.ewm(span=9, adjust=False).mean().to_numpy()
+    ema12 = s_c.ewm(span=12, adjust=False).mean().to_numpy()
     ema20 = s_c.ewm(span=20, adjust=False).mean().to_numpy()
+    ema21 = s_c.ewm(span=21, adjust=False).mean().to_numpy()
+    ema26 = s_c.ewm(span=26, adjust=False).mean().to_numpy()
     ema50 = s_c.ewm(span=50, adjust=False).mean().to_numpy()
+
     rsi = calculate_rsi_ewm(s_c, 14).to_numpy()
     atr = calculate_atr(df_ltf, 14).to_numpy()
     adx = calculate_adx(df_ltf, 14).to_numpy()
     vol_ma = pd.Series(v).rolling(20).mean().to_numpy()
 
-    # Bollinger Bands (20, 2)
-    bb_mid = s_c.rolling(20).mean().to_numpy()
-    bb_std = s_c.rolling(20).std().to_numpy()
-    bb_low = bb_mid - 2.0 * bb_std
+    # پیوت‌های اخیر بدون نگاه به آینده (معادل دقیق pivot_win = df.iloc[-23:-3] در strategy.py)
+    swing_high_20 = s_h.shift(2).rolling(20).max().to_numpy()
+    swing_low_20 = s_l.shift(1).rolling(20).min().to_numpy()
+    hi_win_arr = s_h.shift(1).rolling(LOOKBACK - 2).max().to_numpy()
+    lo_win_arr = s_l.shift(1).rolling(LOOKBACK - 2).min().to_numpy()
 
     # نگاشت روند 1h به 15m (بدون look-ahead)
     m_htf = np.searchsorted(ts_htf_close, ts_ltf + M15, side="right")
@@ -97,51 +110,41 @@ def compute_all_signals(df_ltf, df_htf):
     out = {st: {} for st in STRATEGIES}
     n = len(df_ltf)
     for i in range(N_LTF - 1, n):
-        if np.isnan(atr[i]) or np.isnan(adx[i]) or atr[i] <= 0 or np.isnan(rsi[i]):
+        if (
+            not htf_up[i]
+            or np.isnan(atr[i])
+            or np.isnan(adx[i])
+            or np.isnan(rsi[i])
+            or atr[i] <= 0
+        ):
             continue
+
+        hi_win = hi_win_arr[i]
+        lo_win = lo_win_arr[i]
+        if np.isnan(hi_win) or np.isnan(lo_win) or (hi_win - lo_win) <= 0:
+            continue
+
         ts_val = int(ts_ltf[i])
-        hi_win = h[i - LOOKBACK + 1:i + 1].max()
-        lo_win = l[i - LOOKBACK + 1:i + 1].min()
-        if hi_win - lo_win <= 0:
-            continue
-        swing_low = l[i - 20:i].min()
+        has_vol = (not np.isnan(vol_ma[i])) and (v[i] > vol_ma[i] * 1.1)
 
-        # 1) Pullback EMA20/EMA50 + RSI + Bullish Candle Confirmation
-        if (
-            htf_up[i]
-            and ema20[i] > ema50[i]
-            and adx[i] >= 18
-            and (l[i] <= ema20[i] * 1.002 or l[i - 1] <= ema20[i - 1] * 1.002)
-            and c[i] > ema20[i]
-            and c[i] > o[i]
-            and c[i] > c[i - 1]
-            and (42 <= rsi[i] <= 66)
-        ):
-            out["PULLBACK_EMA"][ts_val] = _build_sig("LONG", "PULLBACK_EMA", c[i], swing_low, hi_win, lo_win)
+        # 1) BOS_RSI (همان استراتژی اصلی strategy.py)
+        if adx[i] >= 23 and (not np.isnan(swing_high_20[i])) and c[i] > swing_high_20[i] and (50 < rsi[i] < 72):
+            sig = _build_sig("LONG", "BOS_RSI", c[i], swing_high_20[i] - atr[i], hi_win, lo_win)
+            out["BOS_RSI"][ts_val] = sig
+            # 2) BOS_RSI + فیلتر حجم
+            if has_vol:
+                sig_v = dict(sig)
+                sig_v["strategy"] = "BOS_RSI_VOL"
+                out["BOS_RSI_VOL"][ts_val] = sig_v
 
-        # 2) EMA20/EMA50 Crossover + Volume + ADX
-        if (
-            htf_up[i]
-            and ema20[i - 1] <= ema50[i - 1]
-            and ema20[i] > ema50[i]
-            and adx[i] >= 20
-            and not np.isnan(vol_ma[i])
-            and v[i] > vol_ma[i] * 1.1
-            and (48 <= rsi[i] <= 72)
-        ):
-            out["EMA_CROSS"][ts_val] = _build_sig("LONG", "EMA_CROSS", c[i], swing_low, hi_win, lo_win)
-
-        # 3) Mean Reversion: Bollinger Bands + RSI
-        if (
-            not np.isnan(bb_low[i])
-            and not np.isnan(bb_low[i - 1])
-            and l[i - 1] <= bb_low[i - 1]
-            and c[i] > bb_low[i]
-            and c[i] > o[i]
-            and (rsi[i - 1] < 32 or rsi[i] < 38)
-            and c[i] > c[i - 1]
-        ):
-            out["BB_REVERSION"][ts_val] = _build_sig("LONG", "BB_REVERSION", c[i], min(l[i], l[i - 1]), hi_win, lo_win)
+        # 3-5) EMA Crossovers با فیلتر ADX >= 20 و حجم
+        if adx[i] >= 20 and has_vol and (48 <= rsi[i] <= 72) and (not np.isnan(swing_low_20[i])):
+            if ema9[i - 1] <= ema21[i - 1] and ema9[i] > ema21[i]:
+                out["EMA_CROSS_9_21"][ts_val] = _build_sig("LONG", "EMA_CROSS_9_21", c[i], swing_low_20[i], hi_win, lo_win)
+            if ema12[i - 1] <= ema26[i - 1] and ema12[i] > ema26[i]:
+                out["EMA_CROSS_12_26"][ts_val] = _build_sig("LONG", "EMA_CROSS_12_26", c[i], swing_low_20[i], hi_win, lo_win)
+            if ema20[i - 1] <= ema50[i - 1] and ema20[i] > ema50[i]:
+                out["EMA_CROSS_20_50"][ts_val] = _build_sig("LONG", "EMA_CROSS_20_50", c[i], swing_low_20[i], hi_win, lo_win)
 
     return out
 
@@ -172,7 +175,7 @@ def fetch_ohlcv_days(ex, symbol, tf, days):
         try:
             batch = ex.fetch_ohlcv(symbol, timeframe=tf, since=since, limit=1000)
             fails = 0
-        except Exception as e:
+        except Exception:
             fails += 1
             if fails > 3:
                 break
@@ -223,7 +226,7 @@ def load_data():
             "idx": {int(t): i for i, t in enumerate(ts)},
             "sigs_map": sigs_map,
         }
-    print(f"Data + all 3 strategies ready in {time.time() - t0:.1f}s", flush=True)
+    print(f"Data + all 5 strategies ready in {time.time() - t0:.1f}s", flush=True)
     return data
 
 
