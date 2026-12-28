@@ -14,20 +14,19 @@ TG_BASE = "https://" + "api." + "telegram.org/bot"
 GUARD_FILE = "signal_guard_state.json"
 DEMO_FILE = "live_trader_state.json"
 
-INITIAL_BALANCE = 100.0
-RISK_PER_TRADE_PCT = 0.005   # 0.50% ریسک کنترل‌شده مطابق بک‌تست
+INITIAL_BALANCE = 200.0
+RISK_PER_TRADE_PCT = 0.01    # 1.0% ریسک متعادل (~6% ماهانه در بک‌تست)
 MAX_OPEN_POSITIONS = 3       # حداکثر 3 پوزیشن همزمان
 MAX_PER_SIDE = 2             # حداکثر 2 پوزیشن هم‌جهت
 MARGIN_CAP_PCT = 0.85
 FEE_RATE = 0.0006
-COOLDOWN_SECONDS = 14400     # 4 ساعت کول‌داون برای هر ارز
+COOLDOWN_SECONDS = 3600      # 1 ساعت کول‌داون مطابق بک‌تست
 HEARTBEAT_SECONDS = 3600
-TIMEFRAME = "1h"
+TIMEFRAME = "15m"
+HTF_TIMEFRAME = "1h"
 
-# فقط سمت‌های مجاز بر اساس نتایج بک‌تست (SHORT به دلیل نبود لبه آماری غیرفعال شد)
 ALLOWED_SIDES = ["LONG"]
 
-# لیست سفید 30 ارز برتر و نقدشونده کریپتو (جلوگیری از ترید روی سهام، نفت و شت‌کوین‌ها)
 WHITELIST_SYMBOLS = [
     "BTC/USDT:USDT", "ETH/USDT:USDT", "SOL/USDT:USDT", "XRP/USDT:USDT",
     "DOGE/USDT:USDT", "ADA/USDT:USDT", "AVAX/USDT:USDT", "LINK/USDT:USDT",
@@ -130,7 +129,7 @@ def update_demo_positions(exchange, demo):
                         p["tp1_hit"] = True
                         free_bal = get_free_balance(demo)
                         send_tg(
-                            f"✅ **TP1 تاچ شد (SMC 1h)**\n"
+                            f"✅ **TP1 تاچ شد (BOS_RSI 15m/1h)**\n"
                             f"💎 `{name}/USDT` (LONG)\n"
                             f"💰 سود خالص سیو شده: `${pnl_h:+.2f}` (کارمزد: `-${close_fee:.3f}`)\n"
                             f"🛡 پوزیشن ریسک‌فری شد.\n"
@@ -154,7 +153,7 @@ def update_demo_positions(exchange, demo):
                         p["tp1_hit"] = True
                         free_bal = get_free_balance(demo)
                         send_tg(
-                            f"✅ **TP1 تاچ شد (SMC 1h)**\n"
+                            f"✅ **TP1 تاچ شد (BOS_RSI 15m/1h)**\n"
                             f"💎 `{name}/USDT` (SHORT)\n"
                             f"💰 سود خالص سیو شده: `${pnl_h:+.2f}` (کارمزد: `-${close_fee:.3f}`)\n"
                             f"🛡 پوزیشن ریسک‌فری شد.\n"
@@ -210,7 +209,7 @@ def update_demo_positions(exchange, demo):
 
 
 def run_bot():
-    print("START XT DEMO BOT (SMC + DIV 1H/4H - WHITELIST)", flush=True)
+    print(f"START XT DEMO BOT (BOS_RSI {TIMEFRAME}/{HTF_TIMEFRAME} | {LEVERAGE}x | ${INITIAL_BALANCE:.0f})", flush=True)
     exchange = ccxt.xt({'enableRateLimit': True, 'options': {'defaultType': 'swap'}})
 
     guard = load_json(GUARD_FILE, {})
@@ -233,7 +232,7 @@ def run_bot():
     if free_balance > 5.0 and len(demo["open_positions"]) < MAX_OPEN_POSITIONS:
         markets = exchange.load_markets()
         symbols = [s for s in WHITELIST_SYMBOLS if s in markets and markets[s].get('active')]
-        print(f"Scanning {len(symbols)} top crypto symbols on 1h+4h...", flush=True)
+        print(f"Scanning {len(symbols)} top crypto symbols on {TIMEFRAME}+{HTF_TIMEFRAME}...", flush=True)
         open_syms = {p["symbol"] for p in demo["open_positions"]}
 
         for sym in symbols:
@@ -243,17 +242,17 @@ def run_bot():
                 continue
 
             try:
-                ohlcv_1h = exchange.fetch_ohlcv(sym, timeframe="1h", limit=230)
-                if not ohlcv_1h or len(ohlcv_1h) < MIN_CANDLES:
+                ohlcv_ltf = exchange.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=230)
+                if not ohlcv_ltf or len(ohlcv_ltf) < MIN_CANDLES:
                     continue
-                ohlcv_4h = exchange.fetch_ohlcv(sym, timeframe="4h", limit=70)
-                if not ohlcv_4h or len(ohlcv_4h) < 55:
+                ohlcv_htf = exchange.fetch_ohlcv(sym, timeframe=HTF_TIMEFRAME, limit=70)
+                if not ohlcv_htf or len(ohlcv_htf) < 55:
                     continue
 
-                df_1h = pd.DataFrame(ohlcv_1h, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
-                df_4h = pd.DataFrame(ohlcv_4h, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                df_ltf = pd.DataFrame(ohlcv_ltf, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
+                df_htf = pd.DataFrame(ohlcv_htf, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
 
-                sig = analyze_fibo_strategy(df_1h, df_4h)
+                sig = analyze_fibo_strategy(df_ltf, df_htf)
                 if sig and sig["side"] in ALLOWED_SIDES:
                     same_side_count = sum(1 for p in demo["open_positions"] if p["side"] == sig["side"])
                     if same_side_count >= MAX_PER_SIDE:
@@ -298,7 +297,7 @@ def run_bot():
                     name = sym.replace('/USDT:USDT', '').replace(':USDT', '')
                     emoji = "🔴" if sig['side'] == "SHORT" else "🟢"
                     cap = (
-                        f"{emoji} **ورود دمو SMC+Div (1h/4h | {LEVERAGE}x)**\n"
+                        f"{emoji} **ورود دمو BOS_RSI ({TIMEFRAME}/{HTF_TIMEFRAME} | {LEVERAGE}x)**\n"
                         f"💎 `{name}/USDT` ({sig['side']})\n"
                         f"💵 مارجین: `${margin:.2f}` (کارمزد ورود: `-${open_fee:.3f}`)\n"
                         f"🏦 موجودی کل: `${demo['balance']:.2f}` | مانده آزاد: `${new_free_balance:.2f}`\n"
@@ -309,7 +308,7 @@ def run_bot():
 
                     chart_file = f"chart_{name}.png"
                     try:
-                        generate_signal_chart(df_1h, sym, sig, chart_file)
+                        generate_signal_chart(df_ltf, sym, sig, chart_file)
                     except Exception as ce:
                         print(f"Chart Error: {ce}", flush=True)
                         chart_file = None
@@ -325,7 +324,7 @@ def run_bot():
         guard["_last_heartbeat"] = now
         free_bal = get_free_balance(demo)
         send_tg(
-            f"💓 **گزارش وضعیت ربات (SMC 1h/4h)**\n"
+            f"💓 **گزارش وضعیت ربات (BOS_RSI {TIMEFRAME}/{HTF_TIMEFRAME} | {LEVERAGE}x)**\n"
             f"✅ اسکن انجام شد | پوزیشن‌های باز: {len(demo['open_positions'])}/{MAX_OPEN_POSITIONS}\n"
             f"🏦 موجودی کل: `${demo['balance']:.2f}` | مانده آزاد: `${free_bal:.2f}`"
         )
