@@ -1,6 +1,6 @@
 {
   "initial_balance": 200.0,
-  "balance": 199.4471,
+  "balance": 199.4111,
   "total_trades": 2,
   "wins": 1,
   "losses": 1,
@@ -23,6 +23,25 @@
       "opened_at": 1798545066,
       "opened_at_ms": 1798545066766,
       "last_checked_ts": 1798545066766
+    },
+    {
+      "symbol": "TRX/USDT:USDT",
+      "side": "LONG",
+      "strategy": "BOS_RSI",
+      "entry": 0.2868,
+      "sl": 0.282498,
+      "tp1": 0.2945436,
+      "tp2": 0.299706,
+      "liq": 0.273894,
+      "margin": 3.0,
+      "leverage": 20,
+      "notional": 60.0,
+      "open_fee": 0.036,
+      "realized_pnl": 0.0,
+      "tp1_hit": false,
+      "opened_at": 1798545688,
+      "opened_at_ms": 1798545688991,
+      "last_checked_ts": 1798545688991
     }
   ],
   "closed_trades": [],
