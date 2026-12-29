@@ -63,6 +63,7 @@ def get_free_balance(demo):
 
 
 def send_tg(text, chart_path=None):
+    """ارسال پیام به تلگرام با Fallback خودکار از sendPhoto به sendMessage"""
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         print(f"[TG]\n{text}\n", flush=True)
         return
@@ -70,19 +71,25 @@ def send_tg(text, chart_path=None):
         if chart_path and os.path.exists(chart_path):
             url = f"{TG_BASE}{TELEGRAM_BOT_TOKEN}/sendPhoto"
             with open(chart_path, "rb") as photo:
-                requests.post(
+                r = requests.post(
                     url,
                     data={"chat_id": TELEGRAM_CHAT_ID, "caption": text, "parse_mode": "Markdown"},
                     files={"photo": photo},
                     timeout=15
                 )
-        else:
-            url = f"{TG_BASE}{TELEGRAM_BOT_TOKEN}/sendMessage"
-            requests.post(
-                url,
-                data={"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "Markdown"},
-                timeout=15
-            )
+            if r.status_code == 200:
+                return
+            print(f"TG sendPhoto failed ({r.status_code}): {r.text}", flush=True)
+
+        # Fallback: ارسال متن ساده اگر عکس نرفت یا خطا داد
+        url = f"{TG_BASE}{TELEGRAM_BOT_TOKEN}/sendMessage"
+        r2 = requests.post(
+            url,
+            data={"chat_id": TELEGRAM_CHAT_ID, "text": text, "parse_mode": "Markdown"},
+            timeout=15
+        )
+        if r2.status_code != 200:
+            print(f"TG sendMessage failed ({r2.status_code}): {r2.text}", flush=True)
     except Exception as e:
         print(f"TG Error: {e}", flush=True)
 
