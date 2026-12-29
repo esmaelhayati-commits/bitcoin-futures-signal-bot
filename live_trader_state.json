@@ -1,6 +1,6 @@
 {
   "initial_balance": 200.0,
-  "balance": 199.92,
+  "balance": 199.8401,
   "total_trades": 0,
   "wins": 0,
   "losses": 0,
@@ -17,6 +17,19 @@
       "open_fee": 0.08,
       "tp1_hit": false,
       "opened_at": 1798502482
+    },
+    {
+      "symbol": "BCH/USDT:USDT",
+      "side": "LONG",
+      "entry": 184.31,
+      "sl": 181.54535,
+      "tp1": 189.28637,
+      "tp2": 192.60395,
+      "liq": 176.01605,
+      "margin": 6.66,
+      "open_fee": 0.0799,
+      "tp1_hit": false,
+      "opened_at": 1798506070
     }
   ],
   "closed_trades": [],
