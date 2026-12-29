@@ -1,8 +1,28 @@
 {
   "initial_balance": 200.0,
-  "balance": 200.0,
+  "balance": 199.964,
   "total_trades": 0,
   "wins": 0,
   "losses": 0,
-  "open_positions": []
+  "open_positions": [
+    {
+      "symbol": "FIL/USDT:USDT",
+      "side": "LONG",
+      "strategy": "BOS_RSI",
+      "entry": 0.4389,
+      "sl": 0.42642445,
+      "tp1": 0.461356,
+      "tp2": 0.47632666,
+      "liq": 0.4191495,
+      "margin": 3.0,
+      "leverage": 20,
+      "notional": 60.0,
+      "open_fee": 0.036,
+      "realized_pnl": 0.0,
+      "tp1_hit": false,
+      "opened_at": 1798549291,
+      "opened_at_ms": 1798549291929,
+      "last_checked_ts": 1798549291929
+    }
+  ]
 }
