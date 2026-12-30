@@ -1,6 +1,6 @@
 {
   "initial_balance": 200.0,
-  "balance": 197.1849,
+  "balance": 197.1489,
   "total_trades": 3,
   "wins": 0,
   "losses": 3,
@@ -42,6 +42,25 @@
       "opened_at": 1798620669,
       "opened_at_ms": 1798620669653,
       "last_checked_ts": 1798629300000
+    },
+    {
+      "symbol": "UNI/USDT:USDT",
+      "side": "LONG",
+      "strategy": "BOS_RSI",
+      "entry": 4.865,
+      "sl": 4.694725,
+      "tp1": 5.171495,
+      "tp2": 5.375825,
+      "liq": 4.646075,
+      "margin": 3.0,
+      "leverage": 20,
+      "notional": 60.0,
+      "open_fee": 0.036,
+      "realized_pnl": 0.0,
+      "tp1_hit": false,
+      "opened_at": 1798668095,
+      "opened_at_ms": 1798668095103,
+      "last_checked_ts": 1798668095103
     }
   ]
 }
