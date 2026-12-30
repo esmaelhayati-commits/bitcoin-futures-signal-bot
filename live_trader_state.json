@@ -1,8 +1,28 @@
 {
   "initial_balance": 200.0,
-  "balance": 198.2225,
+  "balance": 198.1865,
   "total_trades": 1,
   "wins": 0,
   "losses": 1,
-  "open_positions": []
+  "open_positions": [
+    {
+      "symbol": "NEAR/USDT:USDT",
+      "side": "LONG",
+      "strategy": "BOS_RSI",
+      "entry": 2.324,
+      "sl": 2.24266,
+      "tp1": 2.470412,
+      "tp2": 2.56802,
+      "liq": 2.21942,
+      "margin": 3.0,
+      "leverage": 20,
+      "notional": 60.0,
+      "open_fee": 0.036,
+      "realized_pnl": 0.0,
+      "tp1_hit": false,
+      "opened_at": 1798590685,
+      "opened_at_ms": 1798590685557,
+      "last_checked_ts": 1798590685557
+    }
+  ]
 }
