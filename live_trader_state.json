@@ -22,7 +22,7 @@
       "tp1_hit": false,
       "opened_at": 1798617071,
       "opened_at_ms": 1798617071725,
-      "last_checked_ts": 1798622100000
+      "last_checked_ts": 1798623000000
     },
     {
       "symbol": "NEAR/USDT:USDT",
@@ -41,7 +41,7 @@
       "tp1_hit": false,
       "opened_at": 1798619480,
       "opened_at_ms": 1798619480811,
-      "last_checked_ts": 1798622100000
+      "last_checked_ts": 1798623000000
     },
     {
       "symbol": "OP/USDT:USDT",
@@ -60,7 +60,7 @@
       "tp1_hit": false,
       "opened_at": 1798620669,
       "opened_at_ms": 1798620669653,
-      "last_checked_ts": 1798622100000
+      "last_checked_ts": 1798623000000
     }
   ]
 }
