@@ -1,8 +1,28 @@
 {
   "initial_balance": 200.0,
-  "balance": 196.0505,
+  "balance": 196.0145,
   "total_trades": 2,
   "wins": 0,
   "losses": 2,
-  "open_positions": []
+  "open_positions": [
+    {
+      "symbol": "INJ/USDT:USDT",
+      "side": "LONG",
+      "strategy": "BOS_RSI",
+      "entry": 5.132,
+      "sl": 4.95238,
+      "tp1": 5.455316,
+      "tp2": 5.67086,
+      "liq": 4.90106,
+      "margin": 3.0,
+      "leverage": 20,
+      "notional": 60.0,
+      "open_fee": 0.036,
+      "realized_pnl": 0.0,
+      "tp1_hit": false,
+      "opened_at": 1798617071,
+      "opened_at_ms": 1798617071725,
+      "last_checked_ts": 1798617071725
+    }
+  ]
 }
